@@ -1,0 +1,10 @@
+numpy
+opencv-python
+matplotlib
+pyyaml
+tqdm
+torch
+torchvision
+segmentation-models-pytorch
+ultralytics
+SoccerNet

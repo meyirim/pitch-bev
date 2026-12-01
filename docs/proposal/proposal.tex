@@ -1,0 +1,87 @@
+\documentclass[10pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[margin=1.6cm]{geometry}
+\usepackage{enumitem}
+\usepackage{hyperref}
+\usepackage{titlesec}
+\setlist{nosep,leftmargin=*}
+\titlespacing*{\section}{0pt}{6pt}{3pt}
+\titleformat{\section}{\normalsize\bfseries}{\thesection}{0.5em}{}
+\pagestyle{empty}
+
+\begin{document}
+
+\begin{center}
+{\large\bfseries Football Pitch Line Segmentation for Bird's-Eye View Reconstruction}\\[2pt]
+POVa project proposal \quad|\quad Topic: Semantic image segmentation (supervisor: Ing.~Michal Hradiš, Ph.D.)\\
+Team: Kenzhe Altynbek, Anuar Batyrbekov, Meiirim Syzdykova
+\end{center}
+
+\section{Task definition}
+Given a single frame of a football broadcast, assign every pixel to one of the \textbf{26 pitch-marking classes} defined by SoccerNet
+(side lines, middle line, central circle, individual lines of both penalty and goal areas, goal posts, \dots) or to background.
+Because each class corresponds to a known element of the standard pitch model, the predicted masks give 2D--3D correspondences from
+which we estimate the image-to-pitch homography. Using this homography we warp the frame into a bird's-eye view and project
+player positions from an off-the-shelf detector onto a 2D pitch template, producing a tactical mini-map from ordinary video.
+
+\textbf{In scope:} training our own multi-class line segmentation model, homography estimation from the masks, mini-map demo.
+\textbf{Out of scope:} player identification, ball tracking, tactical analysis, and separate optimisation of lens distortion
+(camera parameters are obtained only by decomposing the homography); the player detector is used pre-trained, not trained.
+
+Main challenges: thin lines, left/right pitch symmetry, and frames with too few visible markings for a homography.
+
+\section{Related work and existing components}
+The SoccerNet Camera Calibration challenge~\cite{sn2023} provides the data and an official baseline~\cite{sncalib} that uses a
+DeepLabv3 line segmentation network followed by geometric fitting of lines and circles. The baseline reaches a combined score
+of only about 8\,\%, while the winning 2023 solution (Sportlight) reached 55\,\% by detecting keypoints and lines as heatmaps
+with an HRNet network instead of semantic masks~\cite{sportlight}. This gap shows that the segmentation-based pipeline is far from saturated and leaves room for
+improvement with modern encoders, losses suited to thin structures, and a more robust homography step.
+
+\section{Approach and work plan}
+\begin{enumerate}
+  \item \textbf{Data preparation.} SoccerNet annotations are point lists/polylines per class; we rasterize them into multi-class
+        masks with a configurable line width and build PyTorch data loaders with augmentation (colour jitter, scaling, cropping;
+        horizontal flip with left/right class swapping).
+  \item \textbf{Segmentation.} U-Net and DeepLabv3+ from \texttt{segmentation\_models\_pytorch}~\cite{smp} with ImageNet-pretrained
+        encoders (ResNet, EfficientNet). We compare cross-entropy with class weighting against Dice/focal loss, which should help
+        with thin, rare classes.
+  \item \textbf{Homography.} From each class mask we fit a line (or ellipse for circles) and compute intersections of known line
+        pairs, giving point correspondences to the pitch model; the homography is estimated with RANSAC in OpenCV. Frames with too
+        few correspondences are flagged and skipped. For the official evaluation, the homography is converted to camera
+        parameters with the devkit's \texttt{Camera.from\_homography}, as in the official baseline.
+  \item \textbf{Demo.} A pre-trained YOLO detector~\cite{yolo} gives player boxes; the bottom-centre of each box is projected
+        with the homography onto the pitch template, shown side by side with the video.
+\end{enumerate}
+
+\textbf{Roles.}
+\textit{Kenzhe Altynbek}: data pipeline, mask rasterization, training and comparison of segmentation models.
+\textit{Anuar Batyrbekov}: line/ellipse fitting, correspondence search, RANSAC homography, bird's-eye warping.
+\textit{Meiirim Syzdykova}: evaluation tools (segmentation and calibration metrics), player detection, mini-map demo, poster.
+
+\section{Evaluation plan}
+\textbf{Dataset:} SoccerNet Camera Calibration (calibration-2023)~\cite{sn2023,sncalib}: 25,506 broadcast frames with
+226,305 annotated pitch-marking polylines in 26 classes, with official train/valid/test splits. It is suitable because it covers many
+stadiums, camera views and lighting conditions, and it has an established calibration metric and public baselines.
+
+\textbf{Metrics:}
+(1) \emph{segmentation}: mIoU and per-class IoU on rasterized test masks;
+(2) \emph{calibration}: the official SoccerNet metrics, i.e.\ accuracy@5 (share of reprojected pitch elements within 5\,px of
+the annotation), completeness (share of frames for which a calibration is produced), and their product.
+We will also report how calibration quality changes with segmentation quality across our model variants.
+
+\textbf{Reference results} (challenge set, SoccerNet 2023 leaderboard~\cite{sn2023}): the official DeepLabv3 baseline reaches
+accuracy@5 13.54\,\%, completeness 61.54\,\%, combined score 0.08; the 2023 winner reached accuracy@5 73.22\,\%, completeness
+75.59\,\%, combined score 0.55.
+Our goal is to clearly outperform the segmentation baseline; we do not expect to match keypoint-based top solutions.
+
+\vspace{-6pt}
+\begin{thebibliography}{9}\setlength{\itemsep}{0pt}\footnotesize
+\bibitem{sn2023} A.~Cioppa et al. \emph{SoccerNet 2023 Challenges Results.} arXiv:2309.06006, 2023.
+\bibitem{sncalib} SoccerNet. \emph{sn-calibration: development kit and baseline.} \url{https://github.com/SoccerNet/sn-calibration}
+\bibitem{sportlight} N.~Falaleev, R.~Chen. \emph{Top-1 solution of SoccerNet Camera Calibration Challenge 2023.} \url{https://github.com/NikolasEnt/soccernet-calibration-sportlight}
+\bibitem{smp} P.~Iakubovskii. \emph{Segmentation Models PyTorch.} \url{https://github.com/qubvel/segmentation_models.pytorch}
+\bibitem{yolo} Ultralytics. \emph{YOLO.} \url{https://github.com/ultralytics/ultralytics}
+\end{thebibliography}
+
+\end{document}

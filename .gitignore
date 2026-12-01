@@ -1,0 +1,32 @@
+# data and model weights (too large for git)
+data/
+checkpoints/
+outputs/
+runs/
+*.pt
+*.pth
+*.onnx
+*.mp4
+*.zip
+
+# python
+__pycache__/
+*.pyc
+*.egg-info/
+.venv/
+venv/
+.ipynb_checkpoints/
+
+# latex build files
+*.aux
+*.log
+*.out
+*.synctex.gz
+*.fdb_latexmk
+*.fls
+
+# editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
