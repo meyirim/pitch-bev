@@ -1,19 +1,6 @@
-# Segmentation training config (owner: Kenzhe)
-data:
-  root: data/soccernet/calibration-2023
-  image_size: [540, 960]      # height, width
-  line_width: 4               # px, thickness of rasterized lines
-
-model:
-  arch: Unet                  # Unet | DeepLabV3Plus
-  encoder: resnet34
-  encoder_weights: imagenet
-
-train:
-  epochs: 30
-  batch_size: 8
-  lr: 0.0003
-  loss: ce_dice               # ce | dice | focal | ce_dice
-  num_workers: 4
-
-output_dir: checkpoints/unet_resnet34
+# Fixed baseline stage 1: five epochs on the frozen 1000/200 manifest.
+# See docs/training_and_prediction.md for continuation to 15 total epochs.
+subsets: outputs/experiment_1000_200/subsets/manifest.json
+output_dir: outputs/experiment_1000_200/run_5epochs_rerun
+epochs: 5
+resume: false

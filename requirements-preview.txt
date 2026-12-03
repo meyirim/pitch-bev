@@ -1,0 +1,3 @@
+# Small, pinned environment for the data preview; no training dependencies.
+numpy==2.3.0
+Pillow==11.3.0
