@@ -1,8 +1,6 @@
 """Run with: python -m pitchbev.data.prepare_preview --help."""
 
 import argparse
-import colorsys
-import hashlib
 import json
 from pathlib import Path
 import platform
@@ -14,17 +12,8 @@ from PIL import Image, ImageDraw
 
 from pitchbev.classes import CLASS_NAMES, GOAL_CLASSES, NUM_CLASSES
 from pitchbev.data.rasterize import rasterize_with_report
-
-
-def sha256(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def palette():
-    return [(0, 0, 0)] + [
-        tuple(round(c * 255) for c in colorsys.hsv_to_rgb(i * 0.61803398875 % 1, .7, 1))
-        for i in range(1, NUM_CLASSES)
-    ]
+# Re-export for historical scripts and external callers.
+from pitchbev.data.utils import palette, sha256
 
 
 def prepare(source, out, count=10, line_width=4, split="valid"):

@@ -6,7 +6,7 @@ import math
 import numpy as np
 from PIL import Image, ImageDraw
 from pitchbev.classes import CLASS_TO_ID
-from pitchbev.data.audit_pretraining import clip_segment, crossing
+from pitchbev.data.annotation_geometry import clip_segment, crossing
 from pitchbev.data.rasterize import order_circle
 
 IGNORE_ID = 255

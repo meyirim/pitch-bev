@@ -6,7 +6,7 @@ from pathlib import Path
 import time
 import numpy as np
 import torch
-from pitchbev.data.prepare_preview import sha256
+from pitchbev.data.utils import sha256
 from pitchbev.segmentation.models import build_model
 from pitchbev.segmentation.losses import build_loss
 from pitchbev.segmentation.train import FixedDataset,evaluate

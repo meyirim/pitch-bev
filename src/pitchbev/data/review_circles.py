@@ -8,7 +8,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from pitchbev.classes import CLASS_TO_ID
-from pitchbev.data.prepare_preview import sha256
+from pitchbev.data.utils import sha256
 from pitchbev.data.rasterize import rasterize_with_report
 
 

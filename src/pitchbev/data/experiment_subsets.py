@@ -6,10 +6,10 @@ from pathlib import Path
 import random
 import numpy as np
 from PIL import Image
-from pitchbev.data.prepare_preview import sha256,palette
+from pitchbev.data.utils import sha256,target_palette
 from pitchbev.data.rasterize_reviewed import rasterize_reviewed
 from pitchbev.data.rasterize import order_circle
-from pitchbev.data.audit_pretraining import crossing
+from pitchbev.data.annotation_geometry import crossing
 
 
 def rounded_circle_exclusions(annotation,width,height):
@@ -54,7 +54,7 @@ def prepare(train_data,validation,out,seed=42):
             if sha256(Path(r['source_'+key]))!=r['source_sha256'][key]:raise ValueError('Training source changed')
         selected_train.append({'id':'train/'+r['stem'],'stem':r['stem'],'split':'train','source_image':r['source_image'],'source_annotation':r['source_annotation'],'source_sha256':r['source_sha256'],'mask_file':str(mask),'mask_sha256':sha256(mask),'partial_supervision':r['partial_supervision'],'circle_review_required':r['circle_review_required']});seen.add(digest)
     if len(selected_train)!=1000:raise ValueError('Insufficient eligible training images')
-    candidates=validation_images.copy();random.Random(seed+1).shuffle(candidates);selected_valid=[];seen=set();colors=np.array(palette()+[(0,0,0)]*228+[(128,128,128)],dtype=np.uint8)
+    candidates=validation_images.copy();random.Random(seed+1).shuffle(candidates);selected_valid=[];seen=set();colors=np.array(target_palette(),dtype=np.uint8)
     for photo_path in candidates:
         if len(selected_valid)==200:break
         annotation_path=photo_path.with_suffix('.json')

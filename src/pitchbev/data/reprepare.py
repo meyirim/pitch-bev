@@ -7,7 +7,7 @@ from pathlib import Path
 import time
 import numpy as np
 from PIL import Image
-from pitchbev.data.prepare_preview import palette,sha256
+from pitchbev.data.utils import target_palette,sha256
 from pitchbev.data.rasterize_reviewed import rasterize_reviewed
 
 
@@ -20,7 +20,7 @@ def run(batch,audit,out):
     for g in json.loads((audit/'geometry_evidence.json').read_text()):bad[g['stem']].add(g['class'])
     out.mkdir(parents=True)
     for name in ['mask_ids','mask_colors','overlays']:(out/name).mkdir()
-    colors=np.array(palette()+[(0,0,0)]*(255-27)+[(128,128,128)],dtype=np.uint8)
+    colors=np.array(target_palette(),dtype=np.uint8)
     def process(old):
         stem=old['stem'];image_path=Path(old['source_image']);annotation_path=Path(old['source_annotation'])
         for key,p in [('image',image_path),('annotation',annotation_path)]:

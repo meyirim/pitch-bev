@@ -41,14 +41,20 @@ pip install -r requirements.txt
 pip install -e .
 ```
 
-Download the data (requires the SoccerNet package, see `src/pitchbev/data/download.py`):
+## Teammate guides
 
-```bash
-python -m pitchbev.data.download --out data/soccernet
-```
+- [Dataset preparation and annotation limitations](docs/dataset_preparation.md):
+  previews, audited V2 masks, ignore ID 255, exclusions and retained evidence.
+- [Training and prediction](docs/training_and_prediction.md): reproduce the
+  baseline, load shared `best.pt`, and save a new image's class-ID mask.
+- [Baseline results and Google Drive artifacts](docs/model_and_results.md):
+  ResNet-18 U-Net, 27 outputs, 1,000/200 images, 15 total epochs; best epoch 13,
+  validation foreground mIoU **0.3151**. Calibration quality is not evaluated.
 
-Large files are never committed: `data/`, `checkpoints/` and `outputs/` are in `.gitignore`.
-Share trained weights through Google Drive or GitHub Releases.
+Download and extract official SoccerNet calibration archives separately into
+`../data/train` and `../data/valid`. There is no repository download module.
+Large files (`data/`, `checkpoints/`, `outputs/`) stay outside Git. The three guides include audit findings, exclusion decisions and reproduction
+instructions; superseded narratives remain available in Git history.
 
 ## Repository layout
 

@@ -8,7 +8,7 @@ import numpy as np
 import torch
 from PIL import Image,ImageDraw
 from torch.utils.data import DataLoader
-from pitchbev.data.prepare_preview import sha256,palette
+from pitchbev.data.utils import sha256,target_palette
 from pitchbev.segmentation.continue_experiment import parent_snapshot
 from pitchbev.segmentation.models import build_model
 from pitchbev.segmentation.losses import build_loss
@@ -75,7 +75,7 @@ def report(out):
     fig.tight_layout();fig.savefig(out/'comparison_learning_curves.png',dpi=150);plt.close(fig)
     oldious=[c['iou'] or 0 for c in oldbest['valid']['per_class'][1:]];newious=[c['iou'] or 0 for c in newbest['valid']['per_class'][1:]];y=np.arange(26)
     fig,ax=plt.subplots(figsize=(10,11));ax.barh(y-.18,oldious,.35,label='Best through epoch 5');ax.barh(y+.18,newious,.35,label=f'Best through epoch 15 (epoch {result["best_epoch"]})');ax.set_yticks(y,[f'{c["id"]}: {c["name"]}' for c in newbest['valid']['per_class'][1:]]);ax.invert_yaxis();ax.set(xlim=(0,1),xlabel='Validation IoU',title='Unchanged class support; background and ignore excluded');ax.legend();fig.tight_layout();fig.savefig(out/'comparison_per_class_iou.png',dpi=150);plt.close(fig)
-    sheet=Image.new('RGB',(512*4,318*8),'white');draw=ImageDraw.Draw(sheet);colors=np.array(palette()+[(0,0,0)]*228+[(128,128,128)],dtype=np.uint8)
+    sheet=Image.new('RGB',(512*4,318*8),'white');draw=ImageDraw.Draw(sheet);colors=np.array(target_palette(),dtype=np.uint8)
     for row in range(8):
         r=manifest['valid'][row];photo=Image.fromarray(ds.photos[row]);target=ds.targets[row];target_overlay=photo.copy();target_overlay.paste(Image.blend(photo,Image.fromarray(colors[target]),.8),mask=Image.fromarray(np.where(target>0,255,0).astype(np.uint8)))
         oldpred=Image.open(parent/'best_validation_predictions'/(r['stem']+'_prediction_overlay.png')).convert('RGB');newpred=Image.open(out/'best_validation_predictions'/(r['stem']+'_prediction_overlay.png')).convert('RGB')

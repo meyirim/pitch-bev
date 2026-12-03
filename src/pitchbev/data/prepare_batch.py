@@ -15,7 +15,7 @@ import PIL
 from PIL import Image
 
 from pitchbev.classes import CLASS_NAMES, NUM_CLASSES
-from pitchbev.data.prepare_preview import palette, sha256
+from pitchbev.data.utils import palette, sha256
 from pitchbev.data.rasterize import rasterize_with_report
 
 
