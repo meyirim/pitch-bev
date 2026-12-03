@@ -1,0 +1,5 @@
+# Versions used for the Apple MPS sanity run; no torchvision binary dependency.
+torch==2.13.0
+numpy==2.3.0
+Pillow==11.3.0
+matplotlib==3.11.2
