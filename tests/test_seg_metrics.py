@@ -1,7 +1,14 @@
 import numpy as np
 import pytest
 
-from pitchbev.evaluation.seg_metrics import confusion_matrix, iou_per_class, mean_iou
+from pitchbev.evaluation.seg_metrics import (
+    confusion_matrix,
+    iou_per_class,
+    line_iou,
+    mean_iou,
+    tolerance_counts,
+    tolerant_iou,
+)
 
 
 def test_perfect_prediction():
@@ -53,3 +60,29 @@ def test_matrices_can_be_summed_over_frames():
 def test_shape_mismatch_raises():
     with pytest.raises(ValueError):
         confusion_matrix(np.zeros((2, 2)), np.zeros((3, 3)), num_classes=2)
+
+
+def test_line_iou_ignores_class_identity():
+    target = np.array([[1, 1, 0, 0]])
+    pred = np.array([[2, 2, 0, 0]])
+    conf = confusion_matrix(pred, target, num_classes=3)
+    assert mean_iou(conf) == pytest.approx(0.0)
+    assert line_iou(conf) == pytest.approx(1.0)
+
+
+def test_tolerant_iou_equals_iou_without_tolerance():
+    rng = np.random.default_rng(1)
+    target = rng.integers(0, 4, size=(20, 30))
+    pred = rng.integers(0, 4, size=(20, 30))
+    target[0, :5] = 255  # ignored pixels
+    counts = tolerance_counts(pred, target, 4, tolerance=0)
+    assert np.allclose(tolerant_iou(counts), iou_per_class(confusion_matrix(pred, target, 4)), equal_nan=True)
+
+
+def test_tolerance_forgives_one_pixel_shift():
+    target = np.zeros((10, 10), dtype=np.uint8)
+    pred = np.zeros((10, 10), dtype=np.uint8)
+    target[:, 4] = 1
+    pred[:, 5] = 1  # same line, shifted by one pixel
+    assert tolerant_iou(tolerance_counts(pred, target, 2, tolerance=0))[1] == pytest.approx(0.0)
+    assert tolerant_iou(tolerance_counts(pred, target, 2, tolerance=1))[1] == pytest.approx(1.0)
