@@ -14,15 +14,23 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from pitchbev.classes import CLASS_NAMES, NUM_CLASSES
+from pitchbev.classes import BACKGROUND_ID, CLASS_NAMES, CLASS_TO_ID, FLIP_PAIRS, NUM_CLASSES
 from pitchbev.data.experiment_subsets import rounded_circle_exclusions
 from pitchbev.data.rasterize_reviewed import IGNORE_ID, rasterize_reviewed
 from pitchbev.data.utils import target_palette
-from pitchbev.evaluation.seg_metrics import confusion_matrix, iou_per_class, mean_iou
+from pitchbev.evaluation.seg_metrics import (
+    confusion_matrix,
+    iou_per_class,
+    line_iou,
+    mean_iou,
+    tolerance_counts,
+    tolerant_iou,
+)
 from pitchbev.segmentation.predict import predict
 
 EVAL_SIZE = (512, 288)  # width, height
 LINE_WIDTH = 4
+TOLERANCE_PX = 2
 
 
 def load_sample(image_path: Path, size=EVAL_SIZE):
@@ -50,15 +58,15 @@ def per_image_score(pred: np.ndarray, target: np.ndarray) -> float:
     return mean_iou(confusion_matrix(pred, target, NUM_CLASSES), target_classes_only=True)
 
 
-def evaluate_folder(model, data_dir, limit=None, n_overlays=8, progress=True):
+def evaluate_folder(model, data_dir, limit=None, n_overlays=8, tolerance=TOLERANCE_PX, progress=True):
     """Predict every annotated image of a split folder and accumulate metrics.
 
     Images are processed in sorted file-name order; limit takes the first N.
     Only the samples needed for overlays are kept in memory: the first n_overlays
     images (fixed before looking at scores) and the n_overlays worst-scoring ones.
 
-    Returns (confusion matrix, per-image rows, skipped rows, {"first": [...], "worst": [...]})
-    where the overlay lists hold (name, rgb, target, pred).
+    Returns (confusion matrix, tolerance counts, per-image rows, skipped rows,
+    {"first": [...], "worst": [...]}) where the overlay lists hold (name, rgb, target, pred).
     """
     images = sorted(Path(data_dir).glob("*.jpg"))
     if limit:
@@ -71,6 +79,7 @@ def evaluate_folder(model, data_dir, limit=None, n_overlays=8, progress=True):
         images = tqdm(images, desc="evaluating")
 
     conf = np.zeros((NUM_CLASSES, NUM_CLASSES), dtype=np.int64)
+    tol = np.zeros((NUM_CLASSES, 4), dtype=np.int64)
     rows, skipped, first, worst = [], [], [], []
     for path in images:
         try:
@@ -80,6 +89,7 @@ def evaluate_folder(model, data_dir, limit=None, n_overlays=8, progress=True):
             continue
         pred = predict(model, rgb[:, :, ::-1].copy())  # predict expects BGR
         conf += confusion_matrix(pred, target, NUM_CLASSES)
+        tol += tolerance_counts(pred, target, NUM_CLASSES, tolerance)
         score = per_image_score(pred, target)
         rows.append({
             "image": path.name,
@@ -93,22 +103,49 @@ def evaluate_folder(model, data_dir, limit=None, n_overlays=8, progress=True):
             worst.append((score, sample))
             worst.sort(key=lambda item: item[0])
             del worst[n_overlays:]
-    return conf, rows, skipped, {"first": first, "worst": [sample for _, sample in worst]}
+    return conf, tol, rows, skipped, {"first": first, "worst": [sample for _, sample in worst]}
 
 
-def summarize(conf: np.ndarray) -> dict:
-    """Metrics in the same terms as the baseline report."""
+def class_confusion(conf: np.ndarray) -> dict:
+    """How often found line pixels get the wrong class, and how many of those are left/right swaps.
+
+    Only pixels where both target and prediction are a marking are considered.
+    """
+    fg = np.arange(NUM_CLASSES) != BACKGROUND_ID
+    found = conf[np.ix_(fg, fg)]
+    total = found.sum()
+    wrong = total - np.trace(found)
+    swap = sum(
+        conf[i, CLASS_TO_ID[FLIP_PAIRS[name]]]
+        for i, name in enumerate(CLASS_NAMES)
+        if i != BACKGROUND_ID and FLIP_PAIRS[name] != name
+    )
+    return {
+        "wrong_class_rate_on_found_lines": float(wrong / total) if total else None,
+        "left_right_swap_share_of_wrong_class": float(swap / wrong) if wrong else None,
+    }
+
+
+def summarize(conf: np.ndarray, tol: np.ndarray | None = None, tolerance: int = TOLERANCE_PX) -> dict:
+    """Metrics in the same terms as the baseline report, plus error-analysis metrics."""
     iou = iou_per_class(conf)
     target_pixels = conf.sum(axis=1)
+    supported = (target_pixels > 0) & (np.arange(NUM_CLASSES) != BACKGROUND_ID)
+    iou_tol = tolerant_iou(tol) if tol is not None else np.full(NUM_CLASSES, np.nan)
+    tol_scores = iou_tol[supported & ~np.isnan(iou_tol)]
     return {
         "foreground_miou": mean_iou(conf, target_classes_only=True),
         "foreground_miou_union_present": mean_iou(conf),
-        "foreground_classes_supported": int((target_pixels[1:] > 0).sum()),
+        f"foreground_miou_tol{tolerance}px": float(tol_scores.mean()) if tol_scores.size else None,
+        "line_iou_class_agnostic": line_iou(conf),
+        **class_confusion(conf),
+        "foreground_classes_supported": int(supported.sum()),
         "per_class": [
             {
                 "id": i,
                 "name": name,
                 "iou": None if np.isnan(iou[i]) else float(iou[i]),
+                f"iou_tol{tolerance}px": None if np.isnan(iou_tol[i]) else float(iou_tol[i]),
                 "target_pixels": int(target_pixels[i]),
                 "predicted_pixels": int(conf[:, i].sum()),
             }
@@ -132,17 +169,57 @@ def contact_sheet(samples: list) -> Image.Image:
     return Image.fromarray(np.vstack(rows))
 
 
-def write_report(out_dir, conf, rows, skipped, samples: dict, meta: dict) -> dict:
-    """Write metrics.json, per_class.csv, per_image.csv, skipped.csv and overlay sheets."""
+def short_name(name: str) -> str:
+    """Compact class label for plots, e.g. "Big rect. left main" -> "BR L main"."""
+    for old, new in (("Big rect.", "BR"), ("Small rect.", "SR"), ("Side line", "Side"), ("Circle", "Circ"),
+                     ("left", "L"), ("right", "R"), ("Background", "bg")):
+        name = name.replace(old, new)
+    return name
+
+
+def save_confusion_heatmap(conf: np.ndarray, path) -> None:
+    """Row-normalised confusion matrix: for each target marking, where its pixels went."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    rows = conf[1:].astype(np.float64)  # target markings only
+    with np.errstate(divide="ignore", invalid="ignore"):
+        share = np.where(rows.sum(axis=1, keepdims=True) > 0, rows / rows.sum(axis=1, keepdims=True), 0.0)
+    labels = [short_name(n) for n in CLASS_NAMES]
+    fig, ax = plt.subplots(figsize=(11, 9.5))
+    im = ax.imshow(share, cmap="viridis", vmin=0, vmax=1)
+    ax.set_xticks(range(NUM_CLASSES), labels, rotation=90, fontsize=8)
+    ax.set_yticks(range(NUM_CLASSES - 1), labels[1:], fontsize=8)
+    ax.set_xlabel("predicted class")
+    ax.set_ylabel("target class")
+    ax.set_title("Share of each target class's pixels by predicted class")
+    fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
+    fig.tight_layout()
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+
+
+def write_report(out_dir, conf, rows, skipped, samples: dict, meta: dict,
+                 tol: np.ndarray | None = None, tolerance: int = TOLERANCE_PX) -> dict:
+    """Write metrics, CSV tables, the confusion heatmap and overlay sheets."""
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=False)
-    summary = {**meta, "evaluated_images": len(rows), "skipped_images": len(skipped), **summarize(conf)}
+    summary = {**meta, "evaluated_images": len(rows), "skipped_images": len(skipped),
+               "tolerance_px": tolerance, **summarize(conf, tol, tolerance)}
     (out / "metrics.json").write_text(json.dumps(summary, indent=2) + "\n")
 
     with open(out / "per_class.csv", "w", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=["id", "name", "iou", "target_pixels", "predicted_pixels"])
+        writer = csv.DictWriter(f, fieldnames=list(summary["per_class"][0]))
         writer.writeheader()
         writer.writerows(summary["per_class"])
+    with open(out / "confusion_matrix.csv", "w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(["target \\ predicted", *CLASS_NAMES])
+        for name, row in zip(CLASS_NAMES, conf):
+            writer.writerow([name, *row.tolist()])
+    save_confusion_heatmap(conf, out / "confusion_heatmap.png")
     with open(out / "per_image.csv", "w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=["image", "foreground_miou", "partial_supervision"])
         writer.writeheader()
