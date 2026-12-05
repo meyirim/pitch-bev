@@ -33,9 +33,17 @@ def iou_per_class(conf: np.ndarray) -> np.ndarray:
         return np.where(union > 0, intersection / union, np.nan)
 
 
-def mean_iou(conf: np.ndarray, ignore_background: bool = True) -> float:
-    """mIoU over pitch classes (background excluded by default)."""
+def mean_iou(conf: np.ndarray, ignore_background: bool = True, target_classes_only: bool = False) -> float:
+    """mIoU over pitch classes (background excluded by default).
+
+    By default every class present in the target or the prediction is averaged
+    (false positives of absent classes count as IoU 0). With target_classes_only,
+    only classes present in the ground truth are averaged; this matches the
+    "foreground mIoU" reported for the segmentation baseline.
+    """
     iou = iou_per_class(conf)
+    if target_classes_only:
+        iou = np.where(conf.sum(axis=1) > 0, iou, np.nan)
     if ignore_background:
         iou = np.delete(iou, BACKGROUND_ID)
     if np.all(np.isnan(iou)):
