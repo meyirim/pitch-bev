@@ -35,7 +35,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--homography", default="auto",
                         help="'auto' (geometry.estimate_homography per frame), or a .npy / .json matrix, "
                              "or a correspondence .json from pick_points.py")
-    parser.add_argument("--yolo", default="yolo11n.pt", help="Ultralytics weights for the player detector")
+    parser.add_argument("--yolo", default="checkpoints/yolo11n.pt",
+                        help="Ultralytics weights for the player detector (downloaded on first use)")
     parser.add_argument("--no-players", action="store_true", help="skip player detection")
     parser.add_argument("--no-mask", action="store_true", help="do not draw the predicted lines on the frame")
     parser.add_argument("--conf", type=float, default=0.4, help="YOLO confidence threshold")
