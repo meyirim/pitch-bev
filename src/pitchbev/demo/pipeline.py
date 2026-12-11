@@ -5,6 +5,8 @@ The homography is pluggable, so the demo works before geometry is finished:
 * FixedHomography: one matrix for the whole clip, e.g. from 4+ hand-picked
   correspondences (see scripts/pick_points.py). Good for a single image or a
   clip from a static camera.
+* TrackedHomography: the hand-picked matrix for the first frame, carried through
+  a panning/zooming shot by frame-to-frame image registration (SIFT + RANSAC).
 * AutoHomography: calls geometry.homography.estimate_homography(mask) on every
   frame and keeps the last good matrix for a few frames when estimation fails.
 
@@ -130,7 +132,7 @@ class FixedHomography:
     def __init__(self, homography: np.ndarray):
         self.homography = np.asarray(homography, dtype=np.float64)
 
-    def __call__(self, mask):
+    def __call__(self, mask, frame=None):
         return self.homography, "fixed"
 
 
@@ -147,7 +149,7 @@ class AutoHomography:
         self.last = None
         self.failed = 0
 
-    def __call__(self, mask):
+    def __call__(self, mask, frame=None):
         homography = self.estimate(mask)
         if homography is not None:
             self.last, self.failed = np.asarray(homography, dtype=np.float64), 0
@@ -156,6 +158,87 @@ class AutoHomography:
         if self.last is not None and self.failed <= self.max_hold:
             return self.last, "held"
         return None, "failed"
+
+
+class TrackedHomography:
+    """A homography known for the first frame, carried to later frames by image registration.
+
+    Broadcast cameras pan, tilt and zoom around a fixed point, so two frames of one
+    shot are related by a single image-to-image homography (stands and adverts
+    included). Each frame is matched with SIFT to a keyframe whose pitch homography
+    is known: H_t = H_key @ A_t, where A_t maps frame t to the keyframe. When the
+    overlap with the keyframe gets small, the current frame becomes the new keyframe.
+    Static overlays (scoreboard, watermark) are screen-fixed and are rejected by RANSAC.
+    It cannot follow a cut to another camera.
+    """
+
+    def __init__(self, homography: np.ndarray, work_width: int = 960, min_inliers: int = 60,
+                 rekey_inliers: int = 300, max_hold: int = 10):
+        self.first = np.asarray(homography, dtype=np.float64)
+        self.work_width = work_width
+        self.min_inliers = min_inliers
+        self.rekey_inliers = rekey_inliers
+        self.max_hold = max_hold
+        self.sift = cv2.SIFT_create(nfeatures=2000)
+        self.matcher = cv2.BFMatcher(cv2.NORM_L2)
+        self.key = None   # (keypoints xy, descriptors, image->pitch homography) at work scale
+        self.prev = None
+        self.last = None
+        self.failed = 0
+        self.inliers = 0
+
+    def _features(self, frame):
+        scale = min(1.0, self.work_width / frame.shape[1])
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame
+        if scale < 1:
+            gray = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+        keypoints, descriptors = self.sift.detectAndCompute(gray, None)
+        xy = np.array([k.pt for k in keypoints], dtype=np.float32).reshape(-1, 2)
+        return xy, descriptors, scale
+
+    def _register(self, xy, descriptors, key):
+        """Homography frame -> keyframe (work scale) and its RANSAC inlier count."""
+        if descriptors is None or key[1] is None or len(xy) < 8 or len(key[0]) < 8:
+            return None, 0
+        pairs = self.matcher.knnMatch(descriptors, key[1], k=2)
+        good = [m for m, *rest in pairs if rest and m.distance < 0.75 * rest[0].distance]
+        if len(good) < self.min_inliers:
+            return None, len(good)
+        src = xy[[m.queryIdx for m in good]]
+        dst = key[0][[m.trainIdx for m in good]]
+        matrix, inliers = cv2.findHomography(src, dst, cv2.RANSAC, 2.0)
+        count = int(inliers.sum()) if inliers is not None else 0
+        return (matrix, count) if matrix is not None and count >= self.min_inliers else (None, count)
+
+    def __call__(self, mask, frame=None):
+        if frame is None:
+            return self.first, "fixed"
+        xy, descriptors, scale = self._features(frame)
+        to_full = np.diag([1 / scale, 1 / scale, 1.0])
+        to_work = np.diag([scale, scale, 1.0])
+        if self.key is None:  # first frame: the given homography, expressed at work scale
+            work_h = self.first @ to_full
+            self.key = self.prev = (xy, descriptors, work_h)
+            self.last, self.inliers = self.first, len(xy)
+            return self.first, "tracked"
+
+        matrix, self.inliers = self._register(xy, descriptors, self.key)
+        if matrix is None and self.prev is not None and self.prev is not self.key:
+            self.key = self.prev  # overlap with the old keyframe is gone; restart from the last good frame
+            matrix, self.inliers = self._register(xy, descriptors, self.key)
+        if matrix is None:
+            self.failed += 1
+            if self.last is not None and self.failed <= self.max_hold:
+                return self.last, "held"
+            return None, "failed"
+
+        work_h = self.key[2] @ matrix
+        self.failed = 0
+        self.prev = (xy, descriptors, work_h)
+        if self.inliers < self.rekey_inliers:
+            self.key = self.prev
+        self.last = work_h @ to_work
+        return self.last, "tracked"
 
 
 # --------------------------------------------------------------------------- drawing
@@ -179,6 +262,49 @@ def overlay_mask(frame: np.ndarray, mask: np.ndarray, alpha: float = 0.7) -> np.
     out = frame.copy()
     lines = (mask > 0) & (mask < NUM_CLASSES)
     out[lines] = (alpha * PALETTE[mask[lines]] + (1 - alpha) * frame[lines]).astype(np.uint8)
+    return out
+
+
+def pitch_polylines(step: float = 0.5) -> list[np.ndarray]:
+    """Pitch markings as densely sampled N x 2 polylines in metres (for drawing in perspective)."""
+    half_l, half_w = pm.PITCH_LENGTH / 2, pm.PITCH_WIDTH / 2
+
+    def segment(a, b):
+        n = max(2, int(np.hypot(b[0] - a[0], b[1] - a[1]) / step) + 1)
+        return np.linspace(a, b, n)
+
+    def rect(x0, y0, x1, y1):
+        return np.vstack([segment((x0, y0), (x1, y0)), segment((x1, y0), (x1, y1)),
+                          segment((x1, y1), (x0, y1)), segment((x0, y1), (x0, y0))])
+
+    angles = np.linspace(0, 2 * np.pi, 181)
+    lines = [rect(-half_l, -half_w, half_l, half_w), segment((0, -half_w), (0, half_w)),
+             pm.CENTRE_CIRCLE_RADIUS * np.stack([np.cos(angles), np.sin(angles)], 1)]
+    for sign in (-1, 1):
+        goal_x = sign * half_l
+        lines.append(rect(goal_x, -pm.PENALTY_AREA_WIDTH / 2, goal_x - sign * pm.PENALTY_AREA_DEPTH, pm.PENALTY_AREA_WIDTH / 2))
+        lines.append(rect(goal_x, -pm.GOAL_AREA_WIDTH / 2, goal_x - sign * pm.GOAL_AREA_DEPTH, pm.GOAL_AREA_WIDTH / 2))
+    return lines
+
+
+PITCH_POLYLINES = pitch_polylines()
+
+
+def draw_pitch_reprojection(frame: np.ndarray, homography: np.ndarray, color=(255, 255, 0),
+                            thickness: int = 2) -> np.ndarray:
+    """Draw the pitch model into the frame with the inverse homography: a visual check of the calibration."""
+    out = frame.copy()
+    height, width = frame.shape[:2]
+    inverse = np.linalg.inv(homography)
+    limit = 4 * max(height, width)  # clip points near the horizon
+    for line in PITCH_POLYLINES:
+        image = apply_homography(line, inverse)
+        valid = np.isfinite(image).all(axis=1) & (np.abs(image) < limit).all(axis=1)
+        # draw every run of consecutive valid points as one polyline
+        breaks = np.flatnonzero(np.diff(valid.astype(np.int8)) != 0) + 1
+        for run, ok in zip(np.split(image, breaks), np.split(valid, breaks)):
+            if ok[0] and len(run) > 1:
+                cv2.polylines(out, [np.round(run).astype(np.int32)], False, color, thickness, cv2.LINE_AA)
     return out
 
 
@@ -221,8 +347,10 @@ class DemoPipeline:
     detector: object = None
     pixels_per_metre: float = 5.0
     conf: float = 0.4
+    imgsz: int = 640
     pitch_margin: float = 1.0
     show_mask: bool = True
+    show_pitch: bool = False
     template: np.ndarray = None
 
     def __post_init__(self):
@@ -231,11 +359,11 @@ class DemoPipeline:
 
     def process(self, frame: np.ndarray) -> FrameResult:
         mask = self.segment(frame) if self.segment is not None else None
-        homography, status = self.homography(mask)
+        homography, status = self.homography(mask, frame)
 
         boxes = np.zeros((0, 4))
         if self.detector is not None:
-            boxes = players.detect_people(frame, self.detector, self.conf)
+            boxes = players.detect_people(frame, self.detector, self.conf, self.imgsz)
         feet = players.boxes_to_foot_points(boxes)
 
         on_pitch = np.zeros(len(feet), dtype=bool)
@@ -247,6 +375,8 @@ class DemoPipeline:
             players_pitch = mapped[on_pitch]
 
         shown = overlay_mask(frame, mask) if (self.show_mask and mask is not None) else frame
+        if self.show_pitch and homography is not None:
+            shown = draw_pitch_reprojection(shown, homography)
         shown = draw_players_on_frame(shown, boxes, on_pitch)
         mini = minimap.draw_minimap(players_pitch, self.pixels_per_metre, template=self.template)
         if homography is None:

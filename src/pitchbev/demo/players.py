@@ -25,14 +25,16 @@ def boxes_to_foot_points(boxes_xyxy: np.ndarray) -> np.ndarray:
     return np.stack([(boxes[:, 0] + boxes[:, 2]) / 2, boxes[:, 3]], axis=1)
 
 
-def detect_people(image: np.ndarray, model=None, conf: float = 0.4) -> np.ndarray:
+def detect_people(image: np.ndarray, model=None, conf: float = 0.4, imgsz: int = 640) -> np.ndarray:
     """Detect people in a BGR frame.
+
+    imgsz: inference size; raise it (e.g. 1280) for wide shots where players are small.
 
     Returns:
         N x 4 array of boxes (x1, y1, x2, y2) in image pixels.
     """
     model = model if model is not None else load_detector()
-    result = model(image, classes=[PERSON_CLASS_ID], conf=conf, verbose=False)[0]
+    result = model(image, classes=[PERSON_CLASS_ID], conf=conf, imgsz=imgsz, verbose=False)[0]
     return result.boxes.xyxy.cpu().numpy().reshape(-1, 4)
 
 
