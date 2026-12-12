@@ -25,13 +25,14 @@ import numpy as np
 
 from pitchbev import pitch_model as pm
 from pitchbev.classes import NUM_CLASSES
-from pitchbev.demo import minimap, players
+from pitchbev.demo import minimap, players, teams
 
 VIDEO_SUFFIXES = {".mp4", ".avi", ".mov", ".mkv"}
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp"}
 
 ON_PITCH_COLOR = (0, 0, 255)  # BGR, same as the mini-map
 OFF_PITCH_COLOR = (160, 160, 160)
+UNKNOWN_TEAM_COLOR = (128, 128, 128)
 
 
 # --------------------------------------------------------------------------- landmarks
@@ -308,10 +309,15 @@ def draw_pitch_reprojection(frame: np.ndarray, homography: np.ndarray, color=(25
     return out
 
 
-def draw_players_on_frame(frame: np.ndarray, boxes: np.ndarray, on_pitch: np.ndarray) -> np.ndarray:
+def draw_players_on_frame(frame: np.ndarray, boxes: np.ndarray, on_pitch: np.ndarray,
+                          colors=None) -> np.ndarray:
+    """Boxes and foot points; colors: one BGR colour per on-pitch player (default red)."""
     out = frame.copy()
+    on_pitch_colors = iter(colors) if colors is not None else None
     for (x1, y1, x2, y2), inside in zip(np.asarray(boxes).reshape(-1, 4), on_pitch):
-        color = ON_PITCH_COLOR if inside else OFF_PITCH_COLOR
+        color = OFF_PITCH_COLOR
+        if inside:
+            color = next(on_pitch_colors) if on_pitch_colors is not None else ON_PITCH_COLOR
         cv2.rectangle(out, (round(x1), round(y1)), (round(x2), round(y2)), color, 2)
         cv2.circle(out, (round((x1 + x2) / 2), round(y2)), 4, color, -1)
     return out
@@ -329,8 +335,20 @@ def draw_label(image: np.ndarray, text: str) -> np.ndarray:
 @dataclass
 class FrameResult:
     image: np.ndarray                     # composed output frame
-    status: str                           # fixed / estimated / held / failed
+    status: str                           # fixed / tracked / estimated / held / failed
     players_pitch: np.ndarray = field(default_factory=lambda: np.zeros((0, 2)))  # on-pitch players, metres
+    teams: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=int))  # team id per on-pitch player
+
+
+@dataclass
+class Located:
+    """Detections of one frame in image and pitch coordinates."""
+    mask: np.ndarray | None
+    homography: np.ndarray | None
+    status: str
+    boxes: np.ndarray                     # all people, N x 4
+    on_pitch: np.ndarray                  # N bools
+    players_pitch: np.ndarray             # on-pitch players, M x 2 metres
 
 
 @dataclass
@@ -338,8 +356,9 @@ class DemoPipeline:
     """Everything needed to process one frame.
 
     segment: function BGR frame -> H x W class mask, or None to skip segmentation.
-    homography: FixedHomography / AutoHomography (anything with __call__(mask)).
+    homography: Fixed/Tracked/AutoHomography (anything with __call__(mask, frame)).
     detector: Ultralytics YOLO model, or None to skip players.
+    teams: fitted teams.TeamClassifier to colour players by team, or None.
     """
 
     segment: object
@@ -351,13 +370,14 @@ class DemoPipeline:
     pitch_margin: float = 1.0
     show_mask: bool = True
     show_pitch: bool = False
+    teams: object = None
     template: np.ndarray = None
 
     def __post_init__(self):
         if self.template is None:
             self.template = minimap.draw_pitch_template(self.pixels_per_metre)
 
-    def process(self, frame: np.ndarray) -> FrameResult:
+    def locate(self, frame: np.ndarray) -> Located:
         mask = self.segment(frame) if self.segment is not None else None
         homography, status = self.homography(mask, frame)
 
@@ -373,16 +393,51 @@ class DemoPipeline:
             on_pitch = ~np.isnan(mapped).any(axis=1)
             on_pitch[on_pitch] = players.on_pitch_mask(mapped[on_pitch], self.pitch_margin)
             players_pitch = mapped[on_pitch]
+        return Located(mask, homography, status, boxes, on_pitch, players_pitch)
 
-        shown = overlay_mask(frame, mask) if (self.show_mask and mask is not None) else frame
-        if self.show_pitch and homography is not None:
-            shown = draw_pitch_reprojection(shown, homography)
-        shown = draw_players_on_frame(shown, boxes, on_pitch)
-        mini = minimap.draw_minimap(players_pitch, self.pixels_per_metre, template=self.template)
-        if homography is None:
+    def team_features(self, frame: np.ndarray) -> np.ndarray:
+        """Jersey colours of the on-pitch players of one frame (for fitting the team classifier)."""
+        located = self.locate(frame)
+        return teams.jersey_features(frame, located.boxes[located.on_pitch])
+
+    def process(self, frame: np.ndarray) -> FrameResult:
+        located = self.locate(frame)
+        n_players = len(located.players_pitch)
+
+        labels = np.full(n_players, teams.UNKNOWN, dtype=int)
+        colors = None
+        if self.teams is not None and n_players:
+            features = teams.jersey_features(frame, located.boxes[located.on_pitch])
+            labels = self.teams.predict(features)
+            team_colors = self.teams.colors()
+            # OTHER (referee, goalkeeper): their own shirt colour, so a referee shows up in yellow
+            colors = [team_colors[k] if k >= 0 else
+                      teams.display_color(f) if k == teams.OTHER else UNKNOWN_TEAM_COLOR
+                      for k, f in zip(labels, features)]
+
+        shown = overlay_mask(frame, located.mask) if (self.show_mask and located.mask is not None) else frame
+        if self.show_pitch and located.homography is not None:
+            shown = draw_pitch_reprojection(shown, located.homography)
+        shown = draw_players_on_frame(shown, located.boxes, located.on_pitch, colors)
+        mini = minimap.draw_minimap(located.players_pitch, self.pixels_per_metre, colors, template=self.template)
+        if located.homography is None:
             mini = draw_label(mini, "no homography")
-        label = f"players on pitch: {len(players_pitch)}  homography: {status}"
-        return FrameResult(minimap.compose_frame(draw_label(shown, label), mini), status, players_pitch)
+
+        if self.teams is not None:
+            counts = "  ".join(f"{name}: {int((labels == k).sum())}"
+                               for name, k in (("team A", 0), ("team B", 1), ("other", teams.OTHER)))
+            label = f"{counts}  homography: {located.status}"
+        else:
+            label = f"players on pitch: {n_players}  homography: {located.status}"
+        return FrameResult(minimap.compose_frame(draw_label(shown, label), mini), located.status,
+                           located.players_pitch, labels)
+
+
+def fit_teams(pipeline: DemoPipeline, frames, classifier=None):
+    """Fit a TeamClassifier on the on-pitch players of a few frames (processed in order)."""
+    features = [pipeline.team_features(frame) for frame in frames]
+    features = np.vstack(features) if features else np.zeros((0, 3))
+    return (classifier or teams.TeamClassifier()).fit(features)
 
 
 # --------------------------------------------------------------------------- input / output

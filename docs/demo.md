@@ -34,6 +34,16 @@ python scripts/pick_points.py --image clip.mp4 --frame 0 --out outputs/demo/clip
 
 When `geometry.estimate_homography` is implemented, use `--homography auto` instead.
 
+## Teams
+
+Players are split into two teams by shirt colour (`src/pitchbev/demo/teams.py`):
+the torso of every box (grass pixels removed) gives a median CIE Lab colour, and
+k-means with two clusters is fitted once on the on-pitch players of the first
+`--team-frames` frames (default 60), so the colours stay fixed for the whole clip.
+A player far from both centres (referee, linesman, coach at the touchline,
+goalkeeper) is drawn in their own shirt colour. Team A is the brighter shirt.
+`--no-teams` switches it off.
+
 ## Render
 
 ```bash
@@ -51,5 +61,7 @@ On a laptop CPU the clip takes about 1–2 s per frame.
 
 - Tracking cannot follow a cut to another camera; pick points again after a cut.
 - Points of a player are the bottom-centre of the YOLO box; occluded or overlapping
-  players are merged or missed, and teams are not separated yet.
+  players are merged or missed. Two players in one box get a mixed colour and are
+  usually labelled as "other".
+- Goalkeepers are not a team of their own: they show up as "other".
 - The bottom touchline is a few pixels off near the left edge (lens distortion is ignored).

@@ -46,6 +46,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--yolo", default="checkpoints/yolo11n.pt",
                         help="Ultralytics weights for the player detector (downloaded on first use)")
     parser.add_argument("--no-players", action="store_true", help="skip player detection")
+    parser.add_argument("--no-teams", action="store_true", help="do not split players into teams by shirt colour")
+    parser.add_argument("--team-frames", type=int, default=60,
+                        help="the team colours are learned from players in this many first frames")
     parser.add_argument("--no-mask", action="store_true", help="do not draw the predicted lines on the frame")
     parser.add_argument("--conf", type=float, default=0.4, help="YOLO confidence threshold")
     parser.add_argument("--imgsz", type=int, default=640,
@@ -82,6 +85,22 @@ def make_homography_source(args, parser):
     return dp.AutoHomography(estimate_homography, args.max_hold)
 
 
+def fit_team_colours(args, parser, segment, detector):
+    """Learn the two shirt colours from the first --team-frames frames (separate pass, fresh homography)."""
+    stride = max(1, args.team_frames // 20) * args.stride  # about 20 frames, in order for --track
+    sampler = dp.DemoPipeline(segment=segment if args.homography == "auto" else None,
+                              homography=make_homography_source(args, parser), detector=detector,
+                              conf=args.conf, imgsz=args.imgsz, show_mask=False)
+    frames = dp.iter_frames(args.input, stride, max(1, args.team_frames // stride))
+    try:
+        classifier = dp.fit_teams(sampler, frames)
+    except ValueError as error:
+        print(f"teams disabled: {error}", file=sys.stderr)
+        return None
+    print(f"team colours (BGR): A {classifier.colors()[0]}, B {classifier.colors()[1]}", file=sys.stderr)
+    return classifier
+
+
 def main(argv=None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -105,9 +124,13 @@ def main(argv=None) -> int:
 
         detector = load_detector(args.yolo)
 
+    team_classifier = None
+    if detector is not None and not args.no_teams:
+        team_classifier = fit_team_colours(args, parser, segment, detector)
+
     demo = dp.DemoPipeline(segment=segment, homography=homography, detector=detector,
                            conf=args.conf, imgsz=args.imgsz, show_mask=not args.no_mask,
-                           show_pitch=args.show_pitch)
+                           show_pitch=args.show_pitch, teams=team_classifier)
     writer = dp.FrameWriter(args.out, dp.source_fps(args.input) / args.stride)
 
     counts = {}
