@@ -1,0 +1,29 @@
+{
+  "package_schema": "pitchbev-e1-cuda-v1",
+  "package_manifest_sha256": "19de1af0daa988b30dad85852297bdc4a7929d02c647e136e6206840b5347b53",
+  "initialization_sha256": "33630a44774f67b70442c8cf8a66c35140397bdadc949d775b31b692bc01d909",
+  "downloaded_E2_notebook_sha256": "5f084bcc62f123bdaefb052655ff51a6f97e29741a4871806d96dae5c6ffe602",
+  "notebook_changes": [
+    "Clear outputs and execution counts; remove transient execution metadata and private Dataset IDs.",
+    "Default full training off; require explicit opt-in before Save & Run All.",
+    "Replace introductory instructions; executable training logic and embedded source patches unchanged."
+  ],
+  "runtime_overlay_sha256": {
+    "E1": {
+      "src/pitchbev/segmentation/experiment_train.py": "0c2526bdf22fb0348c9018f8f4c1aa5ecc5922776dc0753cbaa1f8c05674f2c3",
+      "src/pitchbev/segmentation/disk_dataset.py": "9cf17a2bd902fa88fe266d64e70fe6c800470a419c1281f5b45208d8b03e2c33",
+      "src/pitchbev/segmentation/portable_runtime.py": "7f449aa5d5eae3b2ff0de0de4cd7c38293e96c8167ce5c8c44e4a66dc16497c0",
+      "scripts/smoke_portable.py": "3cc579961b520d8d16fa19382955a7bf357022d8fc0fbe0be22d521ed688cbf7",
+      "scripts/finalize_portable.py": "7d5bac0cedbd28855bb01b3656e6f3ccc7f3f5c68a2fdbe87a1dd1527ddd098c",
+      "src/pitchbev/data/rasterize_reviewed.py": "17c14ac1c050dab7825bdb50bfa1766dce93c2b7cef99fc500f5fc6de6f4a894",
+      "src/pitchbev/data/portable_raster.py": "7ab5870aae9f79f2ca0fd2ef518bf7f695d013a78cb23ed71cc6663f49b0349d",
+      "scripts/verify_package.py": "c0ec7804f26e76d9704f28e91652150e72f736de5ae2a0368f464dd241e1fe21"
+    },
+    "E2": {
+      "src/pitchbev/segmentation/e2_augmentation.py": "55b81e02d79d362e1f05fed2a541fd59d83a918cb85b178de4e5a31039c9c47b",
+      "src/pitchbev/segmentation/experiment_train.py": "6d65aea6c498a586ca5248a82d9e808e8c78e75f3400ddba6d099fd842b4e67f",
+      "scripts/smoke_portable.py": "d8ab6762d7fc7cecc46416ebaf3f7686d61f84396be9f2a32f164e76157ec76a",
+      "scripts/finalize_portable.py": "ed5392e2db6e7cc1e32a5847ff9bac14cbda22f3d4c8c6abed0fdf5df6a39870"
+    }
+  }
+}
