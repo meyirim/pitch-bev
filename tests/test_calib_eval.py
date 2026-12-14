@@ -128,3 +128,49 @@ def test_to_camera_round_trip_uses_the_same_convention(pan):
     for key in ("pan_degrees", "tilt_degrees", "roll_degrees", "x_focal_length"):
         assert recovered[key] == pytest.approx(camera[key], abs=1e-3)
     assert ce.score_camera(recovered, annotation_from(camera), 5)["accuracy"] == 1.0
+
+
+def _noisy_homography(camera, rng, sigma_px, n_points):
+    """Fit H from a few noisy projections of visible ground points, like a real estimate."""
+    p2i = np.linalg.inv(homography_of(camera))
+    pts = np.vstack([p3[:, :2] for name, p3 in ce.PITCH_3D.items() if not name.startswith("Goal")])
+    hom = np.column_stack([pts, np.ones(len(pts))]) @ p2i.T
+    front = hom[:, 2] > 1e-6
+    uv, pts = hom[front, :2] / hom[front, 2:3], pts[front]
+    inside = (uv[:, 0] >= 0) & (uv[:, 0] < 960) & (uv[:, 1] >= 0) & (uv[:, 1] < 540)
+    uv, pts = uv[inside], pts[inside]
+    idx = rng.choice(len(uv), size=n_points, replace=False)
+    import cv2
+
+    homography, _ = cv2.findHomography(uv[idx] + rng.normal(0, sigma_px, (n_points, 2)), pts[idx], 0)
+    return homography
+
+
+def test_refined_camera_follows_noisy_homography():
+    """On noisy H the closed-form camera can disagree with H; the refined one must not."""
+    from pitchbev.geometry import to_camera
+
+    rng = np.random.default_rng(3)
+    h_accs, refined_accs, closed_accs = [], [], []
+    for pan in (-30.0, -10.0, 15.0, 35.0):
+        camera = dict(CAMERA, pan_degrees=pan, x_focal_length=1500.0, y_focal_length=1500.0)
+        annotation = annotation_from(camera)
+        for _ in range(5):
+            homography = _noisy_homography(camera, rng, sigma_px=2.0, n_points=10)
+            ground = ce.score_homography(homography, annotation, 5)["accuracy"]
+            refined = to_camera(homography, 960, 540)
+            closed = to_camera(homography, 960, 540, refine=False)
+            assert refined is not None
+            refined_acc = ce.score_projection(
+                ce.ground_only(ce.projected_polylines(camera=refined)), ce.ground_only(annotation), 5
+            )["accuracy"]
+            closed_acc = 0.0 if closed is None else ce.score_projection(
+                ce.ground_only(ce.projected_polylines(camera=closed)), ce.ground_only(annotation), 5
+            )["accuracy"]
+            assert refined["position_meters"][2] < 0  # above the pitch
+            h_accs.append(ground)
+            refined_accs.append(refined_acc)
+            closed_accs.append(closed_acc)
+    # The refined camera keeps (almost) everything H gets right and beats the closed form
+    assert np.mean(refined_accs) >= np.mean(h_accs) - 0.08
+    assert np.mean(refined_accs) > np.mean(closed_accs)
