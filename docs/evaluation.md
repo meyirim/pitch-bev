@@ -1,4 +1,4 @@
-# Segmentation evaluation: E0, E1, E2
+# Evaluation: segmentation (E0, E1, E2) and calibration
 
 Every checkpoint is scored with `scripts/eval.py seg` on the full SoccerNet
 calibration `valid` and `test` splits at 512×288. Three images per split are
@@ -81,7 +81,47 @@ both the predicted and the mirrored labelling and keeping the homography with
 more inliers could handle what remains. This is not measured until
 `geometry/` is implemented.
 
-Homography from the predicted masks is not evaluated yet: `geometry/` is still a stub.
+## Calibration on `test`
+
+`scripts/eval.py calib` runs `geometry.estimate_homography` on each mask and
+`geometry.to_camera` on the result, then scores with the SoccerNet camera protocol
+(`evaluation/calib_eval.py`, re-implemented from `sn-calibration/src/evaluate_camera.py`):
+accuracy@5 px at 960×540 (a class counts only if all its annotated points are within
+5 px of the projected element), left/right mirror accepted, completeness = share of
+frames with a camera, score = accuracy × completeness. "gt" runs the same geometry on
+the rasterised annotation, which shows what perfect segmentation would give.
+
+| Mask | Official (camera) | Homography, ground lines only |
+|---|---:|---:|
+| gt | 0.237 × 0.744 = **0.176** | 0.690 × 0.764 = **0.527** |
+| E1 | 0.252 × 0.726 = **0.183** | 0.673 × 0.777 = **0.522** |
+| E2 | 0.262 × 0.725 = **0.190** | 0.675 × 0.772 = **0.521** |
+
+"Homography" uses the same protocol but projects the ground elements with the
+homography itself and drops the goal classes from the annotation, so it measures the
+homography without the camera decomposition.
+
+- **Segmentation is no longer the bottleneck.** With E1 or E2 masks the homography is
+  within 0.02 accuracy of what the annotation masks give, and finds a homography on
+  slightly more frames. E1 and E2 are equal here (E2 better on 598 frames, worse on 607):
+  `estimate_homography` already tries the mirrored labelling, so E2's fewer
+  whole-frame flips do not show up after geometry.
+- **About a quarter of the frames get no homography**, even from annotation masks
+  (close-ups with too few lines). This caps completeness at about 0.77.
+- **The camera decomposition loses most of the score.** `to_camera` first tries the
+  closed-form focal length (H&Z Alg. 8.2); on about two thirds of the frames it is
+  rejected and the fixed-centre fallback gives a camera that no longer reproduces the
+  homography inside the image (camera accuracy 0.01 vs homography 0.66 on those
+  frames). Refining the camera (pan, tilt, roll, position, focal) with least squares
+  so that it reprojects the homography on a grid of image pixels, starting from
+  `to_camera`, raises the E2 score from 0.190 to **0.421** (accuracy 0.262 → 0.582).
+  This is a prototype measured here, not yet in `geometry/`.
+- Mirrored solutions are not an error: on 182 annotation-mask frames the mirrored
+  labelling fits better even when only the direct labelling is tried (172 of 174),
+  so these frames are annotated as seen from the other side; the protocol accepts both.
+
+On the demo clip `run_demo.py --homography auto` found a homography on every sampled
+frame, and the projected pitch lines lie on the painted lines.
 
 ## Reproduce
 
@@ -92,7 +132,10 @@ PYTHONPATH=src python scripts/eval.py seg --checkpoint checkpoints/e2_best.pt \
 PYTHONPATH=src python scripts/swap_analysis.py --data ../data/test \
     --checkpoint E1=checkpoints/e1_best.pt --checkpoint E2=checkpoints/e2_best.pt \
     --out outputs/eval/swap_test
+
+PYTHONPATH=src python scripts/eval.py calib --data ../data/test --out outputs/eval/calib_test \
+    --source gt --source E1=checkpoints/e1_best.pt --source E2=checkpoints/e2_best.pt
 ```
 
 Reports (metrics, per-class and per-image CSVs, confusion heatmap, overlays) are
-kept locally in `outputs/eval/{valid_full_analysis,test_full_analysis,e1_*,e2_*,swap_test}/`.
+kept locally in `outputs/eval/{valid_full_analysis,test_full_analysis,e1_*,e2_*,swap_test,calib_test}/`.
