@@ -91,7 +91,7 @@ def fit_lines(
     mask: np.ndarray,
     min_pixels: int = 20,
     min_length: float = 12.0,
-    inlier_threshold: float = 3.5,
+    inlier_threshold: float | None = None,
 ) -> dict[str, tuple[float, float, float]]:
     """Fit a 2D line to every straight ground class present in the mask.
 
@@ -104,6 +104,9 @@ def fit_lines(
     mask = np.asarray(mask)
     if mask.ndim != 2:
         raise ValueError(f"Expected 2D HxW mask, got shape {mask.shape}")
+
+    if inlier_threshold is None:
+        inlier_threshold = max(3.5, 0.005 * float(max(mask.shape)))
 
     fitted: dict[str, tuple[float, float, float]] = {}
     for name in STRAIGHT_GROUND_CLASSES:

@@ -162,3 +162,20 @@ def test_to_camera_recovers_pinhole_parameters():
     assert cam["principal_point"] == [width / 2.0, height / 2.0]
     assert cam["position_meters"] == pytest.approx(list(true_pos), abs=0.5)
     assert abs(cam["roll_degrees"]) < 1.0
+
+
+def test_auto_homography_integrates_with_demo_pipeline_1080p():
+    """Verify DemoPipeline + AutoHomography(estimate_homography) end-to-end on thick 1080p mask."""
+    _, _, h_p2i, _ = _camera_homography(
+        pos=(0.0, 72.0, -24.0), look_at=(0.0, 0.0, 0.0), focal=1300.0, width=1920, height=1080
+    )
+    mask = _render_synthetic_mask(h_p2i, width=1920, height=1080, thickness=12)
+    frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+
+    demo = dp.DemoPipeline(
+        segment=lambda f: mask,
+        homography=dp.AutoHomography(estimate_homography),
+        detector=None,
+    )
+    result = demo.process(frame)
+    assert result.status == "estimated"
