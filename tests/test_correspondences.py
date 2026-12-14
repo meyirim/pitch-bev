@@ -59,10 +59,30 @@ def test_find_correspondences_from_projected_lines_and_circle():
     ellipses = {"Circle central": _project_circle_conic("Circle central")}
 
     img_pts, pitch_pts = find_correspondences(lines, ellipses, image_shape=(1080, 1920))
-    # 3 horizontal * 2 vertical = 6 line intersections + 2 Middle/Circle + 2 polar Circle + 1 centre spot = 11
-    assert len(img_pts) == 11
+    # 3 horizontal * 2 vertical = 6 line intersections + 2 Middle/Circle + 2 polar Circle + 1 centre spot
+    # + 4 vertical-tangent/touchline intersections = 15
+    assert len(img_pts) == 15
     expected_img = _project_points(pitch_pts)
     assert np.allclose(img_pts, expected_img, atol=1e-6)
+
+
+def test_find_correspondences_midfield_cross_ratio_is_projectively_exact():
+    lines = {
+        "Middle line": _project_line("Middle line"),
+        "Side line top": _project_line("Side line top"),
+    }
+    ellipses = {"Circle central": _project_circle_conic("Circle central")}
+    img_pts, pitch_pts = find_correspondences(lines, ellipses, image_shape=(1080, 1920))
+    # (0,-34), (0,-R), (0,+R), (-R,0), (+R,0), (0,0), (-R,-34), (+R,-34)
+    assert len(img_pts) == 8
+    assert np.allclose(img_pts, _project_points(pitch_pts), atol=1e-5)
+
+
+def test_find_correspondences_middle_and_circle_without_horizontal_stays_underconstrained():
+    lines = {"Middle line": _project_line("Middle line")}
+    ellipses = {"Circle central": _project_circle_conic("Circle central")}
+    img_pts, _ = find_correspondences(lines, ellipses, image_shape=(1080, 1920))
+    assert len(img_pts) == 2  # only (0, -R) and (0, +R); not enough for a homography
 
 
 def test_find_correspondences_penalty_arc_intersections():

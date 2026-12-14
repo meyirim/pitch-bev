@@ -38,6 +38,46 @@ def test_fit_lines_ignores_tiny_noise():
     assert fit_lines(mask) == {}
 
 
+def test_fit_lines_rejects_round_blobs_at_high_resolution():
+    mask = np.zeros((1080, 1920), dtype=np.uint8)
+    cv2.circle(mask, (400, 300), 8, CLASS_TO_ID["Big rect. left main"], -1)
+    cv2.circle(mask, (900, 500), 16, CLASS_TO_ID["Side line right"], -1)
+    assert fit_lines(mask) == {}
+
+
+def test_fit_ellipses_handles_partial_arc_and_large_outlier_fragment():
+    for a0, a1, frag_len in ((20, 240, 300), (0, 180, 200), (0, 180, 60)):
+        mask = np.zeros((540, 960), dtype=np.uint8)
+        center = (480, 270)
+        axes = (140, 55)
+        cv2.ellipse(mask, center, axes, 6.0, a0, a1, CLASS_TO_ID["Circle central"], thickness=3)
+        cv2.line(mask, (50, 100), (50 + frag_len, 140), CLASS_TO_ID["Circle central"], thickness=3)
+
+        ellipses = fit_ellipses(mask)
+        assert "Circle central" in ellipses
+        e = ellipses["Circle central"]
+        assert e["center"] == pytest.approx(center, abs=3.0)
+        assert sorted(e["axes"]) == pytest.approx([110.0, 280.0], abs=6.0)
+
+
+def test_fit_lines_accepts_thick_near_camera_touchline():
+    mask = np.zeros((540, 960), dtype=np.uint8)
+    cv2.line(mask, (40, 180), (920, 195), CLASS_TO_ID["Side line top"], thickness=14)
+    lines = fit_lines(mask)
+    assert "Side line top" in lines
+
+
+def test_fit_lines_and_ellipses_sanitize_dtype():
+    mask = np.zeros((288, 512), dtype=np.uint8)
+    cv2.line(mask, (30, 50), (480, 70), CLASS_TO_ID["Side line top"], thickness=3)
+    cv2.ellipse(mask, (256, 150), (70, 30), 10.0, 0, 360, CLASS_TO_ID["Circle central"], thickness=2)
+
+    assert fit_lines(mask > 0) == {}
+    assert fit_ellipses(mask > 0) == {}
+    assert "Side line top" in fit_lines(mask.astype(np.float32) + 0.1)
+    assert "Circle central" in fit_ellipses(mask.astype(np.float32) + 0.1)
+
+
 def test_fit_ellipses_and_conic_matrix():
     mask = np.zeros((288, 512), dtype=np.uint8)
     center = (256, 150)
