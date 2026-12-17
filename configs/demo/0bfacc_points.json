@@ -1,0 +1,79 @@
+{
+  "source": "0bfacc_0.mp4 (roboflow/sports demo clip, see docs/demo.md)",
+  "frame": 0,
+  "points": [
+    {
+      "image": [
+        1090.8,
+        332.0
+      ],
+      "pitch": "middle_line_top"
+    },
+    {
+      "image": [
+        963.1,
+        951.7
+      ],
+      "pitch": "middle_line_bottom"
+    },
+    {
+      "image": [
+        120.7,
+        374.7
+      ],
+      "pitch": "big_rect_left_top_main"
+    },
+    {
+      "image": [
+        1066.9,
+        448.1
+      ],
+      "pitch": "centre_circle_top"
+    },
+    {
+      "image": [
+        1038.4,
+        586.1
+      ],
+      "pitch": "centre_circle_bottom"
+    },
+    {
+      "image": [
+        749.0,
+        504.5
+      ],
+      "pitch": [
+        -9.15,
+        0
+      ]
+    },
+    {
+      "image": [
+        1359.5,
+        513.9
+      ],
+      "pitch": [
+        9.15,
+        0
+      ]
+    }
+  ],
+  "homography": [
+    [
+      0.17647959820842252,
+      0.036365894778036804,
+      -204.58043832787064
+    ],
+    [
+      -0.012209227685278086,
+      0.7910505446926893,
+      -389.90476575107965
+    ],
+    [
+      -0.00015666573397166638,
+      0.009960392936615985,
+      1.0
+    ]
+  ],
+  "note": "frame 0; 5 points picked by eye, refined on white line pixels (median residual 3.5 cm)"
+}
