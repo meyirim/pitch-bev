@@ -199,3 +199,46 @@ def test_pick_points_list(capsys):
     pick_points = _load_script("pick_points")
     assert pick_points.main(["--list"]) == 0
     assert "corner_top_left" in capsys.readouterr().out
+
+
+def _textured_scene(size=(900, 1600), seed=0):
+    rng = np.random.default_rng(seed)
+    noise = rng.integers(0, 255, (size[0] // 8, size[1] // 8), dtype=np.uint8)
+    scene = cv2.resize(noise, (size[1], size[0]), interpolation=cv2.INTER_CUBIC)
+    return cv2.cvtColor(cv2.GaussianBlur(scene, (5, 5), 0), cv2.COLOR_GRAY2BGR)
+
+
+def test_tracked_homography_follows_a_pan():
+    scene = _textured_scene()
+    view = (480, 640)  # camera window inside the scene
+
+    def shot(dx, dy):
+        return scene[100 + dy:100 + dy + view[0], 200 + dx:200 + dx + view[1]].copy()
+
+    tracker = dp.TrackedHomography(IMAGE_TO_PITCH, work_width=640, min_inliers=20, rekey_inliers=200)
+    assert tracker(None, shot(0, 0))[1] == "tracked"
+    for step in range(1, 8):  # pan right and down; later frames need a new keyframe
+        dx, dy = 40 * step, 10 * step
+        homography, status = tracker(None, shot(dx, dy))
+        assert status == "tracked"
+        # a pixel of the new frame shows the scene point that was at (u + dx, v + dy) in frame 0
+        probe = np.array([[300.0, 200.0]])
+        expected = dp.apply_homography(probe + [dx, dy], IMAGE_TO_PITCH)
+        assert np.allclose(dp.apply_homography(probe, homography), expected, atol=0.05)
+
+
+def test_tracked_homography_holds_on_a_blank_frame():
+    tracker = dp.TrackedHomography(IMAGE_TO_PITCH, max_hold=1)
+    tracker(None, _textured_scene((480, 640)))
+    blank = np.zeros((480, 640, 3), np.uint8)
+    assert tracker(None, blank)[1] == "held"
+    assert tracker(None, blank) == (None, "failed")
+
+
+def test_pitch_reprojection_draws_lines():
+    frame = np.zeros((1080, 1920, 3), np.uint8)
+    out = dp.draw_pitch_reprojection(frame, IMAGE_TO_PITCH)
+    assert out.any()
+    centre = dp.apply_homography([[0.0, 0.0]], PITCH_TO_IMAGE)[0]
+    u, v = np.round(centre).astype(int)
+    assert out[v - 3:v + 4, u - 3:u + 4].any()  # the middle line passes the centre spot
