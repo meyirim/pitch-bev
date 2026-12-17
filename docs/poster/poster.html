@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Football Pitch Line Segmentation for Bird's-Eye View Reconstruction</title>
+<!--
+  A3 portrait poster. Figures come from make_figures.py (build/ stays out of Git).
+  Build the PDF with Microsoft Edge or Chrome:
+    msedge --headless --disable-gpu --no-pdf-header-footer --print-to-pdf=build/poster.pdf poster.html
+-->
+<style>
+  @page { size: 297mm 420mm; margin: 0; }
+  :root {
+    --ink: #191919;
+    --ink-2: #555b66;
+    --rule: #d9dde3;
+    --navy: #14325c;
+    --accent: #257de0;
+    --accent-2: #f47230;
+    --panel: #f4f6f9;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 297mm; height: 420mm; }
+  body {
+    font-family: "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+    color: var(--ink);
+    font-size: 10.3pt;
+    line-height: 1.36;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .page { width: 297mm; height: 420mm; padding: 11mm 12mm 9mm; display: flex; flex-direction: column; gap: 4.6mm; overflow: hidden; }
+
+  header { display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 1.2mm solid var(--navy); padding-bottom: 4mm; }
+  h1 { font-size: 29pt; line-height: 1.08; color: var(--navy); font-weight: 700; letter-spacing: -0.2pt; max-width: 175mm; }
+  .meta { text-align: right; font-size: 10.2pt; color: var(--ink-2); line-height: 1.45; white-space: nowrap; }
+  .meta strong { color: var(--ink); }
+
+  h2 { font-size: 15pt; color: var(--navy); font-weight: 700; margin-bottom: 2mm; display: flex; align-items: baseline; gap: 2.5mm; }
+  h2 .n { display: inline-flex; align-items: center; justify-content: center; width: 7mm; height: 7mm; border-radius: 50%; background: var(--navy); color: #fff; font-size: 10.5pt; flex: none; transform: translateY(-0.5mm); }
+  p + p, p + ul, ul + p { margin-top: 1.6mm; }
+  ul { padding-left: 4.5mm; }
+  li + li { margin-top: 0.8mm; }
+  .muted { color: var(--ink-2); }
+  .small { font-size: 9pt; }
+  b, strong { font-weight: 650; }
+
+  .lead { font-size: 12pt; line-height: 1.42; }
+
+  /* pipeline strip */
+  .pipeline { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4.5mm; }
+  .step { position: relative; }
+  .step img { width: 100%; aspect-ratio: 16 / 8; object-fit: cover; border-radius: 1.2mm; display: block; }
+  .step:not(:last-child)::after { content: ""; position: absolute; right: -4mm; top: 13mm; border: 1.6mm solid transparent; border-left: 2.4mm solid var(--navy); }
+  .step h3 { font-size: 10.6pt; margin: 1.6mm 0 0.6mm; color: var(--navy); }
+  .step p { font-size: 9pt; color: var(--ink-2); line-height: 1.32; }
+
+  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 7mm; }
+  section { min-width: 0; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 9.6pt; font-variant-numeric: tabular-nums; }
+  th, td { padding: 1.1mm 1.4mm; text-align: right; border-bottom: 0.25mm solid var(--rule); }
+  th:first-child, td:first-child { text-align: left; }
+  thead th { color: var(--ink-2); font-weight: 600; border-bottom: 0.4mm solid var(--ink-2); vertical-align: bottom; }
+  tbody tr.best td { font-weight: 650; }
+
+  .seg-grid { display: grid; grid-template-columns: 17mm repeat(3, 1fr); gap: 1.2mm; margin-top: 2.5mm; align-items: center; }
+  .seg-grid .side { font-size: 8.8pt; color: var(--ink-2); font-weight: 600; line-height: 1.2; }
+  .seg-grid img { width: 100%; display: block; border-radius: 0.8mm; }
+  .seg-grid .hd { font-size: 9pt; color: var(--ink-2); font-weight: 600; }
+  .rowcap { grid-column: 1 / -1; font-size: 8.8pt; color: var(--ink-2); margin: 0.2mm 0 1.2mm; }
+
+  .chart { width: 100%; display: block; margin: 1mm 0 1.5mm; }
+  .callout { background: var(--panel); border-left: 1.2mm solid var(--accent); padding: 2.4mm 3mm; border-radius: 0 1.2mm 1.2mm 0; }
+  .callout + .callout { margin-top: 2.2mm; }
+  .callout.warm { border-left-color: var(--accent-2); }
+  .kpis { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3mm; margin: 2.5mm 0; }
+  .kpi { background: var(--panel); border-radius: 1.2mm; padding: 2mm 2.6mm; }
+  .kpi .v { font-size: 20pt; font-weight: 700; color: var(--navy); line-height: 1.1; font-variant-numeric: tabular-nums; }
+  .kpi .l { font-size: 8.8pt; color: var(--ink-2); }
+
+  .demo { display: flex; gap: 3mm; align-items: flex-start; }
+  .demo img { height: 47mm; width: auto; display: block; border-radius: 1mm; }
+  .demo .txt { flex: 1; font-size: 9.6pt; }
+  .demo .txt p + p { margin-top: 1.4mm; }
+  figcaption { font-size: 8.8pt; color: var(--ink-2); margin-top: 1mm; line-height: 1.3; }
+
+  .bottom { display: grid; grid-template-columns: 1fr 1fr; gap: 7mm; }
+  footer { margin-top: auto; border-top: 0.3mm solid var(--rule); padding-top: 2mm; font-size: 8.3pt; color: var(--ink-2); display: flex; justify-content: space-between; gap: 6mm; }
+</style>
+</head>
+<body>
+<div class="page">
+
+<header>
+  <h1>Football Pitch Line Segmentation for Bird's-Eye View Reconstruction</h1>
+  <div class="meta">
+    <strong>Kenzhe Altynbek · Anuar Batyrbekov<br>Meiirim Syzdykova</strong><br>
+    POVa project · Semantic image segmentation<br>
+    Supervisor: Ing. Michal Hradiš, Ph.D. · FIT BUT, 2026
+  </div>
+</header>
+
+<p class="lead">We label every pixel of a broadcast frame with one of the <b>26 SoccerNet pitch-marking classes</b>, fit the
+pitch model to the predicted lines and recover the <b>homography and camera</b>: the frame becomes a top-down view and
+detected players become dots on a tactical mini-map.</p>
+
+<div class="pipeline">
+  <div class="step"><img src="build/pipe_1_frame.jpg" alt="">
+    <h3>1 · Broadcast frame</h3><p>Any wide or medium shot; no camera information is needed.</p></div>
+  <div class="step"><img src="build/pipe_2_mask.jpg" alt="">
+    <h3>2 · Line segmentation</h3><p>ResNet-18 U-Net, 27 outputs (26 classes + background), 512×288 input.</p></div>
+  <div class="step"><img src="build/pipe_3_lines.jpg" alt="">
+    <h3>3 · Line &amp; ellipse fitting</h3><p>RANSAC line per class, ellipses for circles; their intersections give pitch correspondences.</p></div>
+  <div class="step"><img src="build/pipe_4_reprojection.jpg" alt="">
+    <h3>4 · Homography &amp; camera</h3><p>RANSAC homography over direct and mirrored labellings; pinhole camera fitted to it.</p></div>
+  <div class="step"><img src="build/bev_minimap.jpg" alt="" style="object-fit: contain; background: #3c8c3c;">
+    <h3>5 · Mini-map</h3><p>YOLO11n people, foot points projected to the pitch, teams by shirt colour.</p></div>
+</div>
+
+<div class="cols">
+  <section>
+    <h2><span class="n">1</span>Segmentation</h2>
+    <p><b>Data:</b> SoccerNet Camera Calibration 2023. Annotated polylines are rasterised into class masks; uncertain
+    circle parts are ignored. <b>Training:</b> weighted cross-entropy + foreground soft Dice, AdamW (lr 3·10⁻⁴),
+    batch 2, 15 epochs on a Kaggle T4 (≈7.5 h per run).</p>
+    <table style="margin-top: 2.4mm">
+      <thead><tr><th>Model (test, 3,138 frames)</th><th>mIoU</th><th>mIoU<br>±2 px</th><th>Line IoU,<br>any class</th><th>Wrong<br>class</th><th>Left/right<br>swaps</th></tr></thead>
+      <tbody>
+        <tr><td>E0 · 1,000 train images</td><td>0.324</td><td>0.549</td><td>0.450</td><td>22.0%</td><td>7.9%</td></tr>
+        <tr><td>E1 · 16,445 train images</td><td>0.394</td><td>0.671</td><td>0.495</td><td><b>13.9%</b></td><td>8.1%</td></tr>
+        <tr class="best"><td>E2 · E1 + flip with class swap</td><td>0.398</td><td>0.685</td><td>0.501</td><td>14.1%</td><td>8.3%</td></tr>
+      </tbody>
+    </table>
+    <p class="small muted" style="margin-top:1.2mm">Foreground mIoU over 26 classes. Wrong class and swaps are shares of line pixels found by both
+    target and prediction. Checkpoints chosen on <i>valid</i>; <i>test</i> scored once.</p>
+
+    <ul style="margin-top: 2mm">
+      <li><b>16× more data</b> cut class errors from 22% to 14% (IoU up on 24 of 26 classes on test).</li>
+      <li><b>Left/right symmetry stays hard.</b> Horizontal flip did not lower the swap rate, but changed the error:
+      frames read entirely as the other half fell from <b>127 to 45</b>, while frames mixing both sides rose from 473 to 657.</li>
+    </ul>
+
+    <div class="seg-grid">
+      <div></div><div class="hd">90th pct. frame (mIoU 0.65)</div><div class="hd">Median frame (0.53)</div><div class="hd">Failure: behind the goal</div>
+      <div class="side">Annotation mask</div>
+      <img src="build/seg_good_gt.jpg" alt=""><img src="build/seg_median_gt.jpg" alt=""><img src="build/seg_swap_gt.jpg" alt="">
+      <div class="side">E2 prediction</div>
+      <img src="build/seg_good_pred.jpg" alt=""><img src="build/seg_median_pred.jpg" alt=""><img src="build/seg_swap_pred.jpg" alt="">
+      <div></div><div class="rowcap" style="grid-column: 2 / -1">Colour = class. Examples picked by rule (per-frame mIoU percentiles; the failure is the
+      frame with most line pixels among those whose sides are mostly swapped: 85% of them get the mirrored class).</div>
+    </div>
+  </section>
+
+  <section>
+    <h2><span class="n">2</span>Calibration</h2>
+    <p>Official SoccerNet protocol on <i>test</i> (3,141 frames, 960×540): a pitch element counts only if <b>all</b> its
+    annotated points lie within <b>5 px</b> of the reprojected element. <b>Score = accuracy@5 × completeness</b>
+    (share of frames with a camera). “Annotation masks” run our geometry on the ground-truth masks: the ceiling for
+    better segmentation.</p>
+
+    <img class="chart" src="build/calibration_chart.svg" alt="Calibration score by mask source">
+
+    <div class="kpis">
+      <div class="kpi"><div class="v">0.426</div><div class="l">official score, E2<br>(baseline 0.08)</div></div>
+      <div class="kpi"><div class="v">0.578</div><div class="l">accuracy@5 of produced cameras</div></div>
+      <div class="kpi"><div class="v">0.737</div><div class="l">completeness: frames with a camera</div></div>
+    </div>
+
+    <div class="callout">
+      <b>Better segmentation → better calibration, up to a point.</b> E0 → E1 raised the score from 0.37 to 0.42.
+      From E1 on, the homography is within 0.02 accuracy of what the annotation masks give: segmentation is no longer
+      the bottleneck, and E1 and E2 are equal after geometry.
+    </div>
+    <div class="callout warm">
+      <b>The camera step mattered most.</b> A closed-form focal length failed on about two thirds of the frames we checked; fitting the
+      pinhole camera to the homography on an image grid raised the official score from <b>0.19 to 0.43</b>.
+    </div>
+  </section>
+</div>
+
+<section>
+  <h2><span class="n">3</span>Bird's-eye view and mini-map</h2>
+  <div class="demo">
+    <img src="build/bev_frame.jpg" alt="">
+    <img src="build/bev_warp.jpg" alt="">
+    <img src="build/bev_minimap.jpg" alt="">
+    <div class="txt">
+      <p><b>Left:</b> pitch model drawn back with the homography estimated from the E2 mask (cyan). People from YOLO11n,
+      boxes coloured by team: k-means on torso colour, referee kept apart.</p>
+      <p><b>Middle:</b> the frame warped onto the pitch plane.</p>
+      <p><b>Right:</b> foot points mapped to metres on the mini-map.</p>
+      <p class="muted">The demo also runs on video and follows camera pans with SIFT tracking.</p>
+    </div>
+  </div>
+</section>
+
+<div class="bottom">
+  <section>
+    <h2><span class="n">4</span>Conclusions</h2>
+    <ul>
+      <li>A plain semantic-segmentation pipeline reaches an official score of <b>0.43</b> on <i>test</i>, far above
+      the segmentation baseline of the challenge (0.08); the 2023 winner (keypoint heatmaps) reached 0.55.</li>
+      <li>More training data helped segmentation and calibration; flip augmentation did not fix pitch symmetry.</li>
+      <li>The limit now is geometry: a quarter of frames (close-ups with few lines) get no homography even from
+      annotation masks, capping completeness near 0.77. Next: close-ups (goal frame, partial lines), lens distortion.</li>
+    </ul>
+  </section>
+  <section>
+    <h2><span class="n">5</span>Caveats</h2>
+    <ul class="small">
+      <li>Leaderboard numbers are on the challenge set, ours on the public <i>test</i> split; the metric is our
+      re-implementation of <code>evaluate_camera.py</code> (no distortion, unknown classes dropped).</li>
+      <li>One training run per variant; small differences (E1 vs E2) are within run-to-run noise.</li>
+      <li>Only ResNet-18 U-Net was trained; the proposal's DeepLabv3+ / loss comparison was not done.</li>
+    </ul>
+  </section>
+</div>
+
+<footer>
+  <span>Code: github.com/meyirim/pitch-bev · Data: SoccerNet Camera Calibration (Cioppa et al., 2023) ·
+  Detector: Ultralytics YOLO11n</span>
+  <span>Roles: Kenzhe: data &amp; segmentation · Anuar: geometry &amp; camera · Meiirim: evaluation, demo, poster</span>
+</footer>
+
+</div>
+</body>
+</html>
