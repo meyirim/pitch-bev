@@ -1,0 +1,261 @@
+\documentclass[10pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[margin=2cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{titlesec}
+\setlist{nosep,leftmargin=*}
+\titlespacing*{\section}{0pt}{8pt}{4pt}
+\titlespacing*{\subsection}{0pt}{6pt}{3pt}
+\titleformat{\section}{\large\bfseries}{\thesection}{0.5em}{}
+\titleformat{\subsection}{\normalsize\bfseries}{\thesubsection}{0.5em}{}
+\hypersetup{colorlinks=true,linkcolor=black,urlcolor=blue,citecolor=black}
+
+% Draft marker: remove every \todo before submission.
+\newcommand{\todo}[1]{\textcolor{red}{[TODO: #1]}}
+
+\begin{document}
+
+\begin{center}
+{\Large\bfseries Football Pitch Line Segmentation for Bird's-Eye View Reconstruction}\\[4pt]
+POVa project report \quad|\quad Topic: Semantic image segmentation\quad|\quad Supervisor: Ing.~Michal Hradi\v{s}, Ph.D.\\[2pt]
+Kenzhe Altynbek (xaltynk00), Anuar Batyrbekov (xbatyra00), Meiirim Syzdykova (xsyzdym00)\\[2pt]
+Code: \url{https://github.com/meyirim/pitch-bev}
+\end{center}
+
+\section{Task definition}
+Given a single frame of a football broadcast, we label every pixel with one of the \textbf{26 pitch-marking
+classes} of SoccerNet (side lines, middle line, the lines of both penalty and goal areas, the three circles,
+goal posts and crossbars) or background. Every class is a known element of the standard
+$105\times68$\,m pitch, so the predicted masks give image-to-pitch correspondences. From them we estimate
+the \textbf{homography} between the image and the pitch plane and a \textbf{pinhole camera}, warp the frame
+into a bird's-eye view, and place players detected by a pre-trained detector on a 2D \textbf{tactical
+mini-map}.
+
+The main difficulties are thin lines (a few pixels wide), the left/right symmetry of the pitch (a left
+penalty area looks exactly like a right one), and frames that show too few markings to fix a homography.
+Out of scope: player identification, tactical analysis, training the player detector, and lens distortion.
+
+\section{Related work}
+The SoccerNet Camera Calibration challenge~\cite{sn2023} provides the dataset and an evaluation protocol.
+Its official baseline~\cite{sncalib} segments lines with DeepLabv3 and fits lines and circles to the masks,
+reaching a combined score of only about 0.08. The 2023 winner (Sportlight~\cite{sportlight}) detects
+keypoints and lines as HRNet heatmaps and reached 0.55. We follow the segmentation route of the baseline
+with a modern encoder and a more robust geometric stage. Homography estimation follows Hartley and
+Zisserman~\cite{hz}: DLT with RANSAC, and the camera is recovered from the plane homography
+(Alg.~8.2) and refined by non-linear least squares.
+
+\section{Method}
+
+\subsection{Data and targets}
+We use SoccerNet Camera Calibration 2023: 16,463 training and 3,212 validation frames, plus the public
+\texttt{test} split (3,141 frames) used only for the final numbers. Annotations are polylines per class;
+we rasterise them into single-channel class masks with 4-pixel strokes at source resolution and resize
+with nearest neighbour to $512\times288$. Uncertain circle parts and unsupported labels are marked as
+\emph{ignore} (255) instead of being guessed, and degenerate or self-crossing annotations are excluded
+per label.
+
+\subsection{Segmentation}
+A U-Net decoder on an ImageNet-pretrained ResNet-18 encoder outputs 27 logits (26 classes and background)
+at $512\times288$. Loss: class-weighted cross-entropy plus foreground soft Dice, ignoring 255.
+AdamW, learning rate $3\cdot10^{-4}$, batch 2, 15 epochs on a Kaggle T4 (about 7.5\,h per run);
+the best epoch is chosen on \texttt{valid} only. We trained three variants:
+\textbf{E0} on 1,000 images, \textbf{E1} on 16,445 images, and \textbf{E2}, which is E1 plus horizontal
+flip with probability 0.5 and left$\leftrightarrow$right class remapping.
+
+\subsection{Geometry: from masks to a homography}
+\textbf{Line and ellipse fitting.} For every straight class we fit a line with deterministic 2-point
+RANSAC followed by total least squares. Thresholds scale with the image size, and a candidate must be
+elongated (spread along the line at least $3.5\times$ larger than across it) and fill a narrow band
+around the line, so round false-positive blobs are rejected while thick near-camera touchlines are kept.
+Circle classes get an ellipse from per-component proposals and 6-point RANSAC with
+\texttt{cv2.fitEllipse}, refined on inliers; a straight fragment mislabelled as a circle cannot bend it.
+
+\textbf{Correspondences.} (i) Intersections of every visible pitch-horizontal line with every
+pitch-vertical line give exact points (e.g.\ penalty-area corners). (ii) The middle line meets the
+centre circle at $(0,\pm9.15)$\,m, and the main penalty-area lines meet the penalty arcs at known points;
+these intersections are computed analytically from the conic. (iii) The midfield view is the hard case:
+often only the middle line, one touchline and the centre circle are visible. The vertical vanishing point
+is taken from two or more vertical lines, or, with a single vertical line, from the 1D projective map
+(cross-ratio) along the middle line given its intersections with the circle and a touchline. The polar
+of this vanishing point with respect to the circle gives $(\pm9.15, 0)$ and the centre spot, and the
+vertical tangents give two more points on each touchline. With the middle line and the circle alone the
+problem keeps a free parameter, and we return no homography instead of guessing.
+
+\textbf{Homography.} Masks larger than 960\,px are max-pooled for speed. To cope with left/right
+confusion we build several labellings of the fitted elements: the prediction as is, fully mirrored, and
+both ``all left'' / ``all right'' unifications for frames that mix sides. For each, OpenCV RANSAC fits
+the pitch-to-image homography (threshold $\max(3, 0.005\cdot\text{image size})$\,px), refits it on the
+inliers, and rejects degenerate, badly conditioned, or \emph{mirrored} solutions ($\det H \le 0$
+reverses orientation). Surviving candidates are scored by projecting the whole pitch model back into
+the image: an F1 between projected lines and predicted line pixels (distance transform) plus a small
+class-agreement term. The best candidate is returned.
+
+\textbf{Camera.} The camera is initialised from the homography with H\&Z Alg.~8.2 (as in the SoccerNet
+devkit) and with a one-parameter focal length at the image centre. On real, noisy homographies the
+closed form often fails or gives a camera that does not reproduce $H$. We therefore sample $H$ on a
+$24\times14$ grid of image pixels (visible ground only) and fit focal length and pose with
+Levenberg--Marquardt (\texttt{cv2.calibrateCamera}, square pixels, no distortion), first with the
+principal point fixed and then allowed to move within 20\,\% of the image. The candidate with the lowest
+grid reprojection error is kept; cameras below the ground plane are rejected.
+
+\subsection{Mini-map demo}
+People are detected with pre-trained Ultralytics YOLO11, their foot points (bottom centre of the box) are
+mapped to metres with the homography, and people outside the pitch are dropped. Teams are found by
+k-means on the torso colour in CIE Lab; players far from both centres (referees, goalkeepers) are kept
+apart. For video, a showcase render fuses the homography measurements of $\pm12$ neighbouring frames,
+carried into the current frame by SIFT camera-motion registration, with a per-point median; players are
+tracked with ByteTrack and get one team per track; the ball (COCO ``sports ball'') is followed by a
+confidence- and motion-gated track that stays strictly inside the lines.
+
+\section{Experiments and evaluation}
+
+\subsection{Segmentation}
+Table~\ref{tab:seg} shows foreground mIoU over the 26 classes on the 3,138 scorable \texttt{test} frames
+at $512\times288$, the same with a 2\,px tolerance, class-agnostic line IoU, and two error rates on
+pixels that are a line in both target and prediction.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{lccccc}
+\toprule
+Model & mIoU & mIoU $\pm$2\,px & Line IoU & Wrong class & Left/right swaps\\
+\midrule
+E0 (1,000 images) & 0.324 & 0.549 & 0.450 & 22.0\,\% & 7.9\,\%\\
+E1 (16,445 images) & 0.394 & 0.671 & 0.495 & 13.9\,\% & 8.1\,\%\\
+E2 (E1 + flip) & \textbf{0.398} & \textbf{0.685} & \textbf{0.501} & 14.1\,\% & 8.3\,\%\\
+\bottomrule
+\end{tabular}
+\caption{Segmentation on \texttt{test}; checkpoints chosen on \texttt{valid}.}
+\label{tab:seg}
+\end{table}
+
+\vspace{-6pt}
+\begin{itemize}
+\item \textbf{More data} (E0$\rightarrow$E1) cut wrong-class pixels from 22\,\% to 14\,\% and improved IoU
+on 24 of 26 classes; the gain holds on \texttt{test}, so it is not an artefact of epoch selection.
+\item \textbf{Left/right symmetry stays hard.} The flip did not lower the swap rate but changed the kind
+of error: frames read entirely as the other half fell from 127 to 45, while frames that mix sides rose
+from 473 to 657. A simple ``one side per frame'' vote fixes 562 frames but breaks 342 and does not help.
+\item mIoU looks low because the lines are only a few pixels wide; with a 2\,px tolerance it is 0.69,
+and what matters for geometry is that a line is found and named, which the next section measures.
+\end{itemize}
+
+\subsection{Calibration}
+We re-implemented the official SoccerNet camera protocol (\texttt{evaluate\_camera.py}): every pitch
+element, including the 3D goal frames, is projected with the predicted camera at $960\times540$; a class
+counts only if \emph{all} its annotated points are within 5\,px of the projection; the left/right mirror
+of the annotation is accepted. Score = accuracy@5 $\times$ completeness (share of frames with a camera).
+``Homography'' uses the same protocol on ground elements only, projected with $H$ itself. ``Annotation''
+runs our geometry on the ground-truth masks, i.e.\ perfect segmentation.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{lccc}
+\toprule
+Mask & Seg.\ mIoU & Official (camera) & Homography, ground lines\\
+\midrule
+E0 & 0.324 & $0.540\times0.677=0.366$ & $0.602\times0.740=0.445$\\
+E1 & 0.394 & $0.573\times0.738=0.423$ & $0.673\times0.777=0.522$\\
+E2 & 0.398 & $0.578\times0.737=\mathbf{0.426}$ & $0.675\times0.772=0.521$\\
+Annotation & -- & $0.536\times0.758=0.406$ & $0.690\times0.764=0.527$\\
+\midrule
+Official baseline~\cite{sn2023} & & $0.135\times0.615=0.08$ & \\
+2023 winner~\cite{sportlight} & & $0.732\times0.756=0.55$ & \\
+\bottomrule
+\end{tabular}
+\caption{Calibration on \texttt{test} (3,141 frames). Leaderboard rows are on the challenge set and
+are not directly comparable.}
+\label{tab:calib}
+\end{table}
+
+\vspace{-6pt}
+\begin{itemize}
+\item \textbf{Our pipeline scores 0.426}, five times the segmentation baseline of the challenge.
+\item \textbf{Better segmentation helps up to a point.} E0$\rightarrow$E1 raises the score from 0.37 to
+0.42, mostly through completeness. From E1 on, the homography is within 0.02 accuracy of what the
+annotation masks give: segmentation is no longer the bottleneck, and E1 and E2 are equal after geometry
+because the mirrored labellings are tried anyway.
+\item \textbf{The camera step mattered most.} With the closed-form camera alone the official score of E2
+was 0.190: Alg.~8.2 was rejected on about two thirds of the frames and the fallback camera did not
+reproduce the homography. Fitting the camera to the homography on the image grid raised it to 0.426.
+\item \textbf{Completeness is capped near 0.77}: a quarter of the frames get no homography even from
+annotation masks. These are close-ups with too few lines, where the problem is under-determined.
+\end{itemize}
+
+\subsection{Synthetic geometry tests and video}
+The geometry is covered by unit tests on masks rendered from known cameras, including off-axis midfield
+views, full and partial left/right swaps, 40\,\% pixel dropout, stray blobs and false-positive streaks,
+low 1080p cameras and \texttt{float}/\texttt{bool} masks (the repository has 135 tests in total). On 300 random
+broadcast cameras with homographies fitted from 8 noisy points ($\sigma=2$\,px), the grid camera fit
+raised camera accuracy from 0.53 to 0.63 against 0.68 for the homography itself.
+
+On a 30\,s Bundesliga clip ($1920\times1080$, 750 frames) \texttt{estimate\_homography} found a homography
+on every frame. Per-frame estimates jitter (median 2.1\,px, 95th percentile 14\,px second difference of
+projected pitch points); the temporal fusion of the showcase render reduces this to 0.2\,px and 1.1\,px.
+The ball is shown on 592 of 750 frames and never off the pitch.
+
+\subsection{Limitations}
+\begin{itemize}
+\item Close-ups with one or two lines get no calibration (completeness $\approx 0.77$).
+\item Lens distortion is ignored; the far touchline can be a few pixels off near the image border.
+\item The ball is assumed to lie on the grass, so a lofted ball is projected too far from the camera.
+\item One training run per variant, so differences such as E1 vs E2 are within run-to-run noise. Only
+ResNet-18 U-Net was trained; the DeepLabv3+ and loss comparison planned in the proposal was not done.
+\item The metric is our re-implementation of the devkit protocol (no distortion, unknown classes dropped).
+\end{itemize}
+
+\section{Team roles}
+\begin{itemize}
+\item \textbf{Kenzhe Altynbek}: data preparation and rasterisation of the annotations, training of the
+segmentation models E0--E2 on Kaggle, reproducible training workflows.
+\item \textbf{Anuar Batyrbekov}: pitch model, line and ellipse fitting, correspondences (including the
+cross-ratio vanishing point for midfield views), RANSAC homography with mirror hypotheses and scoring,
+camera recovery and its grid refinement, bird's-eye warp, temporal smoothing and the showcase render.
+\item \textbf{Meiirim Syzdykova}: evaluation tools (segmentation metrics, left/right swap analysis,
+re-implementation of the SoccerNet calibration metric), player detection and team colours, the
+mini-map demo with camera tracking, the poster.
+\end{itemize}
+\todo{each member: check that your role is described correctly.}
+
+\section{Use of AI tools}
+\todo{each member writes their own part; the course requires this paragraph. Draft for Anuar's part
+below, Kenzhe and Meiirim to add theirs.}
+Anuar used AI coding assistants (Claude and Gemini models) to implement and refactor the
+\texttt{geometry/} module, to write unit tests and synthetic benchmarks, and a second, independent model
+as an adversarial code reviewer before each pull request; the reviews found real defects (an affine
+approximation of the midfield vanishing point, ineffective blob rejection, a sign error on low cameras)
+that were then fixed and covered by tests. All design decisions (mirror hypotheses, cross-ratio vanishing
+point, fitting the camera to the homography) were checked on synthetic cameras with known ground truth and
+on the \texttt{test} split before merging. \todo{Kenzhe: AI use in data preparation and training.}
+\todo{Meiirim: AI use in evaluation, demo and poster.}
+
+\section{Conclusion}
+A plain semantic-segmentation pipeline with a careful geometric stage reaches an official SoccerNet
+calibration score of 0.43 on \texttt{test}, far above the segmentation baseline of the challenge (0.08),
+while the keypoint-based 2023 winner reached 0.55. More training data improved both segmentation and
+calibration; flip augmentation did not remove the pitch symmetry problem, which is instead handled in
+geometry by testing mirrored labellings. The remaining limits are geometric: close-ups with few lines and
+lens distortion.
+
+\begin{thebibliography}{9}\setlength{\itemsep}{0pt}\small
+\bibitem{sn2023} A.~Cioppa et al. \emph{SoccerNet 2023 Challenges Results.} arXiv:2309.06006, 2023.
+\bibitem{sncalib} SoccerNet. \emph{sn-calibration: development kit and baseline.}
+\url{https://github.com/SoccerNet/sn-calibration}
+\bibitem{sportlight} N.~Falaleev, R.~Chen. \emph{Top-1 solution of SoccerNet Camera Calibration Challenge
+2023.} \url{https://github.com/NikolasEnt/soccernet-calibration-sportlight}
+\bibitem{hz} R.~Hartley, A.~Zisserman. \emph{Multiple View Geometry in Computer Vision}, 2nd ed.,
+Cambridge University Press, 2004.
+\bibitem{smp} P.~Iakubovskii. \emph{Segmentation Models PyTorch.}
+\url{https://github.com/qubvel/segmentation_models.pytorch}
+\bibitem{yolo} Ultralytics. \emph{YOLO11.} \url{https://github.com/ultralytics/ultralytics}
+\bibitem{bytetrack} Y.~Zhang et al. \emph{ByteTrack: Multi-Object Tracking by Associating Every Detection
+Box.} ECCV 2022.
+\end{thebibliography}
+
+\end{document}
