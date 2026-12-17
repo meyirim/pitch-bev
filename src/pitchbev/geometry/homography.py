@@ -536,18 +536,152 @@ def _recover_k_fixed_center(h_p2i: np.ndarray, image_width: int, image_height: i
     return np.array([[f, 0.0, cx], [0.0, f, cy], [0.0, 0.0, 1.0]], dtype=np.float64)
 
 
-def to_camera(homography: np.ndarray, image_width: int, image_height: int) -> dict | None:
+_CAMERA_GRID_SHAPE = (24, 14)  # image-grid samples (nx, ny) used to fit the camera to H
+_CAMERA_GRID_PITCH_BOUNDS = (75.0, 50.0)  # |x|, |y| in metres; ignore points near the horizon
+_CALIB_FLAGS = (
+    cv2.CALIB_USE_INTRINSIC_GUESS
+    | cv2.CALIB_FIX_PRINCIPAL_POINT
+    | cv2.CALIB_FIX_ASPECT_RATIO
+    | cv2.CALIB_ZERO_TANGENT_DIST
+    | cv2.CALIB_FIX_K1
+    | cv2.CALIB_FIX_K2
+    | cv2.CALIB_FIX_K3
+    | cv2.CALIB_FIX_K4
+    | cv2.CALIB_FIX_K5
+    | cv2.CALIB_FIX_K6
+)
+_CALIB_FLAGS_FREE_PP = _CALIB_FLAGS & ~cv2.CALIB_FIX_PRINCIPAL_POINT
+_CALIB_CRITERIA = (cv2.TERM_CRITERIA_COUNT + cv2.TERM_CRITERIA_EPS, 100, 1e-12)
+# A free principal point lets the camera follow a noisy H exactly, but one planar view
+# cannot separate it from focal length; keep it only within this share of the image size.
+_MAX_PRINCIPAL_POINT_SHIFT = 0.2
+
+
+def _pose_from_k(h_p2i: np.ndarray, k_mat: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
+    """Closed-form pose (world -> camera rotation, translation) from H = K [r1 r2 t] (H&Z Ex 8.1)."""
+    h_prim = np.linalg.inv(k_mat) @ h_p2i
+    n0 = float(np.linalg.norm(h_prim[:, 0]))
+    n1 = float(np.linalg.norm(h_prim[:, 1]))
+    if n0 < 1e-12 or n1 < 1e-12:
+        return None
+    lam1, lam2 = 1.0 / n0, 1.0 / n1
+    lam3 = math.sqrt(lam1 * lam2)
+
+    r0 = h_prim[:, 0] * lam1
+    r1 = h_prim[:, 1] * lam2
+    rot = np.column_stack([r0, r1, np.cross(r0, r1)])
+    u_svd, _, vh_svd = np.linalg.svd(rot)
+    rot = u_svd @ vh_svd
+    if np.linalg.det(rot) < 0.0:
+        u_svd[:, 2] *= -1.0
+        rot = u_svd @ vh_svd
+    t_vec = h_prim[:, 2] * lam3
+    if not (np.isfinite(rot).all() and np.isfinite(t_vec).all()):
+        return None
+    return rot, t_vec
+
+
+def _homography_grid(h_i2p: np.ndarray, image_width: int, image_height: int) -> tuple[np.ndarray, np.ndarray] | None:
+    """Image-grid pixels and the pitch points H maps them to (visible ground only)."""
+    nx, ny = _CAMERA_GRID_SHAPE
+    us, vs = np.meshgrid(np.linspace(0.0, image_width - 1.0, nx), np.linspace(0.0, image_height - 1.0, ny))
+    img = np.column_stack([us.ravel(), vs.ravel()])
+    pitch, w = _apply_h(img, h_i2p)
+    bx, by = _CAMERA_GRID_PITCH_BOUNDS
+    keep = (w > 1e-12) & np.isfinite(pitch).all(axis=1) & (np.abs(pitch[:, 0]) <= bx) & (np.abs(pitch[:, 1]) <= by)
+    if int(keep.sum()) < 8:
+        return None
+    img, pitch = img[keep], pitch[keep]
+    if float(np.ptp(img[:, 0])) < 0.1 * image_width or float(np.ptp(img[:, 1])) < 0.05 * image_height:
+        return None
+    return img, pitch
+
+
+def _grid_rms(k_mat: np.ndarray, rot: np.ndarray, t_vec: np.ndarray, img: np.ndarray, pitch: np.ndarray) -> float:
+    """RMS pixel distance between the camera projection of the grid's pitch points and the grid pixels."""
+    cam = np.column_stack([pitch, np.zeros(len(pitch))]) @ rot.T + t_vec
+    if np.any(cam[:, 2] <= 1e-6):
+        return float("inf")
+    proj = (cam[:, :2] / cam[:, 2:3]) * [k_mat[0, 0], k_mat[1, 1]] + [k_mat[0, 2], k_mat[1, 2]]
+    return float(np.sqrt(np.mean(np.sum((proj - img) ** 2, axis=1))))
+
+
+def _refine_on_grid(
+    k_init: np.ndarray,
+    img: np.ndarray,
+    pitch: np.ndarray,
+    image_width: int,
+    image_height: int,
+    free_principal_point: bool = False,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+    """Levenberg-Marquardt fit of focal length and pose (square pixels, no distortion).
+
+    The principal point stays at k_init's unless free_principal_point is set.
+    """
+    f0 = 0.5 * float(k_init[0, 0] + k_init[1, 1])
+    k0 = np.array([[f0, 0.0, k_init[0, 2]], [0.0, f0, k_init[1, 2]], [0.0, 0.0, 1.0]], dtype=np.float64)
+    obj = np.column_stack([pitch, np.zeros(len(pitch))]).astype(np.float32)
+    try:
+        _, k_mat, _, rvecs, tvecs = cv2.calibrateCamera(
+            [obj],
+            [img.astype(np.float32)],
+            (int(image_width), int(image_height)),
+            k0,
+            np.zeros(5),
+            flags=_CALIB_FLAGS_FREE_PP if free_principal_point else _CALIB_FLAGS,
+            criteria=_CALIB_CRITERIA,
+        )
+    except cv2.error:
+        return None
+    rot, _ = cv2.Rodrigues(rvecs[0])
+    t_vec = np.asarray(tvecs[0], dtype=np.float64).reshape(3)
+    if not (np.isfinite(k_mat).all() and np.isfinite(rot).all() and np.isfinite(t_vec).all()):
+        return None
+    return np.asarray(k_mat, dtype=np.float64), rot, t_vec
+
+
+def _camera_dict(k_mat: np.ndarray, rot: np.ndarray, position: np.ndarray) -> dict:
+    pan, tilt, roll = _rotation_matrix_to_pan_tilt_roll(rot)
+    return {
+        "pan_degrees": math.degrees(pan),
+        "tilt_degrees": math.degrees(tilt),
+        "roll_degrees": math.degrees(roll),
+        "position_meters": [float(v) for v in position],
+        "x_focal_length": float(k_mat[0, 0]),
+        "y_focal_length": float(k_mat[1, 1]),
+        "principal_point": [float(k_mat[0, 2]), float(k_mat[1, 2])],
+        "radial_distortion": [0.0] * 6,
+        "tangential_distortion": [0.0] * 2,
+        "thin_prism_distortion": [0.0] * 4,
+    }
+
+
+def to_camera(
+    homography: np.ndarray,
+    image_width: int,
+    image_height: int,
+    refine: bool = True,
+) -> dict | None:
     """Convert an image-to-pitch homography to SoccerNet camera parameters.
 
-    Matches Camera.from_homography() and Camera.to_json_parameters() from the
-    official SoccerNet sn-calibration devkit (Hartley & Zisserman Alg 8.2 + Ex 8.1),
-    with a fixed-centre focal fallback when Alg 8.2 is ill-conditioned under noise.
-    Rejects mirrored homographies and below-ground camera solutions.
+    1. Closed-form initial guesses: Hartley & Zisserman Alg 8.2 (as in sn-calibration
+       Camera.from_homography) and a 1-parameter focal length with the principal point
+       at the image centre.
+    2. Refinement (default): the homography is sampled on a grid of image pixels and
+       focal length + pose are fitted with Levenberg-Marquardt (cv2.calibrateCamera,
+       principal point fixed, no distortion) so that the camera reproduces H. The
+       closed-form decomposition is exact only for noise-free H; on real estimates
+       Alg 8.2 often fails and the plain fallback camera can disagree with H by tens
+       of pixels.
+    3. The candidate with the lowest grid reprojection error is returned.
+
+    Mirrored homographies and below-ground cameras are rejected.
 
     Args:
         homography: 3x3 image-to-pitch matrix in the pixel units of (image_width, image_height).
         image_width: image width in pixels matching homography coordinates (e.g. 960 for SoccerNet).
         image_height: image height in pixels matching homography coordinates (e.g. 540 for SoccerNet).
+        refine: fit the camera to H on an image grid (set False for the closed form only).
 
     Returns:
         SoccerNet calibration parameter dict, or None if decomposition fails.
@@ -574,53 +708,75 @@ def to_camera(homography: np.ndarray, image_width: int, image_height: int) -> di
     _, pw = _apply_h(ref_pitch, h_p2i)
     if pw[0] < 0.0:
         h_p2i = -h_p2i
+        h_i2p = -h_i2p
 
     # A mirrored (left/right swapped) homography flips det(H_p2i) < 0 and puts camera underground
     h_p2i_norm = float(np.linalg.norm(h_p2i))
     if h_p2i_norm < 1e-12 or (float(np.linalg.det(h_p2i)) / (h_p2i_norm**3)) <= 1e-12:
         return None
 
-    k_mat = _recover_k_alg82(h_p2i, image_width, image_height)
-    if k_mat is None:
-        k_mat = _recover_k_fixed_center(h_p2i, image_width, image_height)
-    if k_mat is None:
+    max_dim = float(max(image_width, image_height))
+    init_ks = [
+        k
+        for k in (
+            _recover_k_alg82(h_p2i, image_width, image_height),
+            _recover_k_fixed_center(h_p2i, image_width, image_height),
+        )
+        if k is not None
+    ]
+
+    grid = _homography_grid(h_i2p, image_width, image_height) if refine else None
+
+    # (rms, K, rotation, translation); rms is inf when there is no grid to score against
+    candidates: list[tuple[float, np.ndarray, np.ndarray, np.ndarray]] = []
+
+    def add(k_mat: np.ndarray, rot: np.ndarray, t_vec: np.ndarray):
+        position = -rot.T @ t_vec
+        # SoccerNet world z points downwards (ground z=0), so a valid broadcast camera has z < 0
+        if not np.isfinite(position).all() or position[2] >= -0.5:
+            return
+        if not (0.1 * max_dim <= k_mat[0, 0] <= 20.0 * max_dim):
+            return
+        rms = _grid_rms(k_mat, rot, t_vec, *grid) if grid is not None else float("inf")
+        candidates.append((rms, k_mat, rot, t_vec))
+
+    for k_mat in init_ks:
+        pose = _pose_from_k(h_p2i, k_mat)
+        if pose is not None:
+            add(k_mat, *pose)
+
+    if grid is not None:
+        img, pitch = grid
+        centre_k = lambda f: np.array([[f, 0.0, cx], [0.0, f, cy], [0.0, 0.0, 1.0]])  # noqa: E731
+        seeds = list(init_ks)
+        if not seeds:
+            seeds = [centre_k(f * max_dim) for f in (0.7, 1.2, 2.0, 3.5)]
+        for k_init in seeds:
+            fitted = _refine_on_grid(k_init, img, pitch, image_width, image_height)
+            if fitted is not None:
+                add(*fitted)
+        # Escape a bad seed: retry from a focal sweep if nothing reproduces H to ~1 px
+        if not candidates or min(c[0] for c in candidates) > 1.0:
+            for f in (0.7, 1.2, 2.0, 3.5):
+                fitted = _refine_on_grid(centre_k(f * max_dim), img, pitch, image_width, image_height)
+                if fitted is not None:
+                    add(*fitted)
+
+        # Let the principal point move a little when that makes the camera follow H more closely
+        if candidates:
+            best_k = min(candidates, key=lambda c: c[0])[1]
+            fitted = _refine_on_grid(best_k, img, pitch, image_width, image_height, free_principal_point=True)
+            if fitted is not None:
+                k_free = fitted[0]
+                if (
+                    abs(k_free[0, 2] - cx) <= _MAX_PRINCIPAL_POINT_SHIFT * image_width
+                    and abs(k_free[1, 2] - cy) <= _MAX_PRINCIPAL_POINT_SHIFT * image_height
+                ):
+                    add(*fitted)
+
+    if not candidates:
         return None
-
-    h_prim = np.linalg.inv(k_mat) @ h_p2i
-    n0 = float(np.linalg.norm(h_prim[:, 0]))
-    n1 = float(np.linalg.norm(h_prim[:, 1]))
-    if n0 < 1e-12 or n1 < 1e-12:
+    rms, k_mat, rot, t_vec = min(candidates, key=lambda c: c[0])
+    if grid is not None and rms > 0.1 * max_dim:
         return None
-    lam1, lam2 = 1.0 / n0, 1.0 / n1
-    lam3 = math.sqrt(lam1 * lam2)
-
-    r0 = h_prim[:, 0] * lam1
-    r1 = h_prim[:, 1] * lam2
-    r2 = np.cross(r0, r1)
-    rot = np.column_stack([r0, r1, r2])
-    u_svd, _, vh_svd = np.linalg.svd(rot)
-    rot = u_svd @ vh_svd
-    if np.linalg.det(rot) < 0.0:
-        u_svd[:, 2] *= -1.0
-        rot = u_svd @ vh_svd
-
-    t_vec = h_prim[:, 2] * lam3
-    position = -rot.T @ t_vec
-    # SoccerNet world z points downwards (ground z=0), so a valid broadcast camera has z < 0
-    if not np.isfinite(position).all() or position[2] >= -0.5:
-        return None
-
-    pan, tilt, roll = _rotation_matrix_to_pan_tilt_roll(rot)
-
-    return {
-        "pan_degrees": math.degrees(pan),
-        "tilt_degrees": math.degrees(tilt),
-        "roll_degrees": math.degrees(roll),
-        "position_meters": position.tolist(),
-        "x_focal_length": float(k_mat[0, 0]),
-        "y_focal_length": float(k_mat[1, 1]),
-        "principal_point": [float(k_mat[0, 2]), float(k_mat[1, 2])],
-        "radial_distortion": [0.0] * 6,
-        "tangential_distortion": [0.0] * 2,
-        "thin_prism_distortion": [0.0] * 4,
-    }
+    return _camera_dict(k_mat, rot, -rot.T @ t_vec)
