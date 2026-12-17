@@ -91,31 +91,43 @@ accuracy@5 px at 960×540 (a class counts only if all its annotated points are w
 frames with a camera, score = accuracy × completeness. "gt" runs the same geometry on
 the rasterised annotation, which shows what perfect segmentation would give.
 
-| Mask | Official (camera) | Homography, ground lines only |
-|---|---:|---:|
-| gt | 0.237 × 0.744 = **0.176** | 0.690 × 0.764 = **0.527** |
-| E1 | 0.252 × 0.726 = **0.183** | 0.673 × 0.777 = **0.522** |
-| E2 | 0.262 × 0.725 = **0.190** | 0.675 × 0.772 = **0.521** |
+Scores with the current `geometry/` (camera fitted to the homography on an image
+grid, PR #10). Segmentation mIoU is the `test` foreground mIoU from the table above.
+
+| Mask | Segmentation mIoU | Official (camera) | Homography, ground lines only |
+|---|---:|---:|---:|
+| E0 | 0.324 | 0.540 × 0.677 = **0.366** | 0.602 × 0.740 = **0.445** |
+| E1 | 0.394 | 0.573 × 0.738 = **0.423** | 0.673 × 0.777 = **0.522** |
+| E2 | 0.398 | 0.578 × 0.737 = **0.426** | 0.675 × 0.772 = **0.521** |
+| gt | (annotation) | 0.536 × 0.758 = **0.406** | 0.690 × 0.764 = **0.527** |
+
+For reference, the proposal's numbers from the SoccerNet 2023 leaderboard (challenge
+set, so not directly comparable with our `test` split): official DeepLabv3 baseline
+0.135 × 0.615 = 0.08, winning solution 0.732 × 0.756 = 0.55.
 
 "Homography" uses the same protocol but projects the ground elements with the
 homography itself and drops the goal classes from the annotation, so it measures the
 homography without the camera decomposition.
 
-- **Segmentation is no longer the bottleneck.** With E1 or E2 masks the homography is
-  within 0.02 accuracy of what the annotation masks give, and finds a homography on
-  slightly more frames. E1 and E2 are equal here (E2 better on 598 frames, worse on 607):
-  `estimate_homography` already tries the mirrored labelling, so E2's fewer
-  whole-frame flips do not show up after geometry.
+- **Better segmentation gives better calibration, up to a point.** E0 → E1 (+0.07 mIoU)
+  raises the score from 0.366 to 0.423, mostly through completeness (more frames get a
+  homography) and homography accuracy. From E1 on, the homography is within 0.02
+  accuracy of what the annotation masks give, so segmentation is no longer the bottleneck.
+- **E1 and E2 are equal after geometry** (homography accuracy: E2 better on 598
+  frames, worse on 607): `estimate_homography` already tries the mirrored labelling,
+  so E2's fewer whole-frame flips do not show up.
 - **About a quarter of the frames get no homography**, even from annotation masks
   (close-ups with too few lines). This caps completeness at about 0.77.
-- **The camera decomposition loses most of the score.** `to_camera` first tries the
-  closed-form focal length (H&Z Alg. 8.2); on about two thirds of the frames it is
-  rejected and the fixed-centre fallback gives a camera that no longer reproduces the
-  homography inside the image (camera accuracy 0.01 vs homography 0.66 on those
-  frames). Refining the camera (pan, tilt, roll, position, focal) with least squares
-  so that it reprojects the homography on a grid of image pixels, starting from
-  `to_camera`, raises the E2 score from 0.190 to **0.421** (accuracy 0.262 → 0.582).
-  This is a prototype measured here, not yet in `geometry/`.
+- **Camera decomposition.** The first `to_camera` took the focal length from H&Z
+  Alg. 8.2 and fell back to a fixed principal point when it was rejected (about two
+  thirds of the frames); those cameras did not reproduce the homography and the E2
+  score was 0.190. Fitting the camera to the homography on an image grid
+  (`cv2.calibrateCamera`, PR #10) raised it to 0.426. The camera still scores below
+  the homography (0.578 vs 0.675 accuracy). The two are not scored on the same classes:
+  the camera is also judged on the goal posts and crossbars, which the homography cannot
+  project; we have not separated this from the fitting error.
+- The annotation masks ("gt") score slightly below E1/E2 with the camera (0.536 vs
+  0.57 accuracy) but not with the homography alone. We have not investigated why.
 - Mirrored solutions are not an error: on 182 annotation-mask frames the mirrored
   labelling fits better even when only the direct labelling is tried (172 of 174),
   so these frames are annotated as seen from the other side; the protocol accepts both.
@@ -134,7 +146,8 @@ PYTHONPATH=src python scripts/swap_analysis.py --data ../data/test \
     --out outputs/eval/swap_test
 
 PYTHONPATH=src python scripts/eval.py calib --data ../data/test --out outputs/eval/calib_test \
-    --source gt --source E1=checkpoints/e1_best.pt --source E2=checkpoints/e2_best.pt
+    --source gt --source E0=checkpoints/best.pt --source E1=checkpoints/e1_best.pt \
+    --source E2=checkpoints/e2_best.pt
 ```
 
 Reports (metrics, per-class and per-image CSVs, confusion heatmap, overlays) are
