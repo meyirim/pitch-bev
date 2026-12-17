@@ -57,6 +57,38 @@ YOLO weights (`checkpoints/yolo11n.pt`) are downloaded by Ultralytics on first u
 `--imgsz 1280` is needed for the wide shot: at the default 640 many players are missed.
 On a laptop CPU the clip takes about 1–2 s per frame.
 
+## Showcase render (smoothed, with the ball)
+
+`run_demo.py` processes one frame at a time, so the per-frame homography from
+`--homography auto` jitters (median 2 px, worst frames 14 px of frame-to-frame jitter of
+projected pitch points on `0bfacc_0.mp4`) and team colours can flicker. For the poster and
+presentation video `scripts/render_showcase.py` makes two passes over the clip:
+
+1. Per frame: mask → `estimate_homography` (one noisy measurement), SIFT registration to the
+   previous frame (camera motion), YOLO tracking of people (ByteTrack) and YOLO detection of
+   the ball (COCO `sports ball`, full resolution).
+2. Offline: the measurements of the frames within ±12 are carried into frame t by the camera
+   motion and fused with a per-point median (jitter median 0.2 px, worst 5.7 px on the same
+   clip); player positions are smoothed along each track and each track gets one team by
+   majority vote (linesmen and coaches on the touchline are dropped); the ball is one track
+   chosen by confidence and motion gating, strictly inside the lines (the far-side ad boards
+   give many round false positives), with short gaps interpolated.
+
+The output puts the frame on top (pitch model drawn back, rings under players, a marker
+above the ball) and a smaller mini-map with a one-second ball trail below.
+
+```bash
+PYTHONPATH=src python scripts/render_showcase.py --input ../data/demo_videos/0bfacc_0.mp4 \
+    --checkpoint checkpoints/e2_best.pt --out outputs/demo/showcase.mp4 \
+    --cache outputs/demo/showcase.pkl
+```
+
+`--cache` stores pass 1 so that drawing can be changed without rerunning the networks.
+Defaults: `yolo11m.pt` at 1920 px for the ball, 1280 px for people, MPS device. On an M-series
+laptop the 30 s clip takes about 10 minutes. On `0bfacc_0.mp4` the ball is shown on 592 of
+750 frames; when it is hidden or too small it is not drawn rather than guessed.
+The ball is assumed to be on the grass, so a lofted ball is drawn too far from the camera.
+
 ## Limitations
 
 - Tracking cannot follow a cut to another camera; pick points again after a cut.
