@@ -176,14 +176,17 @@ are not directly comparable.}
 
 \vspace{-6pt}
 \begin{itemize}
-\item \textbf{Our pipeline scores 0.426}, five times the segmentation baseline of the challenge.
+\item \textbf{Our pipeline scores 0.426 on \texttt{test}.} The leaderboard rows (baseline 0.08, winner
+0.55) were measured on the hidden challenge set with the official devkit, so they only place our result
+in context and are not a like-for-like comparison.
+\item \textbf{The camera step mattered most.} On the same split and masks, the closed-form camera alone
+gave an official E2 score of 0.190: Alg.~8.2 was rejected on about two thirds of the frames and the
+fallback camera did not reproduce the homography. Fitting the camera to the homography on the image grid
+raised it to \textbf{0.426} ($2.24\times$), accuracy from 0.262 to 0.578.
 \item \textbf{Better segmentation helps up to a point.} E0$\rightarrow$E1 raises the score from 0.37 to
 0.42, mostly through completeness. From E1 on, the homography is within 0.02 accuracy of what the
 annotation masks give: segmentation is no longer the bottleneck, and E1 and E2 are equal after geometry
 because the mirrored labellings are tried anyway.
-\item \textbf{The camera step mattered most.} With the closed-form camera alone the official score of E2
-was 0.190: Alg.~8.2 was rejected on about two thirds of the frames and the fallback camera did not
-reproduce the homography. Fitting the camera to the homography on the image grid raised it to 0.426.
 \item \textbf{Completeness is capped near 0.77}: a quarter of the frames get no homography even from
 annotation masks. These are close-ups with too few lines, where the problem is under-determined.
 \end{itemize}
@@ -237,8 +240,10 @@ on the \texttt{test} split before merging. \todo{Kenzhe: AI use in data preparat
 
 \section{Conclusion}
 A plain semantic-segmentation pipeline with a careful geometric stage reaches an official SoccerNet
-calibration score of 0.43 on \texttt{test}, far above the segmentation baseline of the challenge (0.08),
-while the keypoint-based 2023 winner reached 0.55. More training data improved both segmentation and
+calibration score of 0.426 on the public \texttt{test} split. On the same split, fitting the camera to
+the estimated homography raised the score from 0.190 to 0.426 ($2.24\times$), the largest single gain
+in the project. For context only (hidden challenge set, official devkit), the segmentation baseline of
+the challenge reached 0.08 and the keypoint-based 2023 winner 0.55. More training data improved both segmentation and
 calibration; flip augmentation did not remove the pitch symmetry problem, which is instead handled in
 geometry by testing mirrored labellings. The remaining limits are geometric: close-ups with few lines and
 lens distortion.
